@@ -68,7 +68,7 @@ uv run pre-commit install                 # layer 1
 gh secret set GOOGLE_API_KEY              # layer 3 — use a separate CI key
 gh secret set STAGING_DATABASE_URL        # layer 4
 gh secret set STAGING_NEO4J_URI
-gh secret set STAGING_NEO4J_USER
+gh secret set STAGING_NEO4J_USERNAME
 gh secret set STAGING_NEO4J_PASSWORD
 ```
 

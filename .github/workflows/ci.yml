@@ -37,12 +37,20 @@ jobs:
         run: uv run ruff format --check scripts
       - name: Tests
         env:
-          # The runner has no .env. Two tests in test_offline.py inspect how a
-          # connection would be built without ever opening one, so they need a
-          # parseable URL rather than a live database. Deliberately fake: if a
-          # test ever really connects, it fails loudly here instead of silently
-          # passing against someone's real Postgres.
+          # The runner has no .env, and config.py raises on any missing key.
+          # Tests in test_offline.py build connection settings without ever
+          # opening a connection, so they need values that parse — not values
+          # that work. Every one of these is deliberately fake: if a test ever
+          # genuinely connects, it fails loudly here rather than quietly
+          # passing against somebody's real database.
+          #
+          # All five are set together on purpose. config.py resolves them in
+          # order, so supplying one at a time just moves the error to the next.
           DATABASE_URL: postgresql://ci:ci@localhost:5432/ci
+          GOOGLE_API_KEY: not-a-real-key
+          NEO4J_URI: bolt://localhost:7687
+          NEO4J_USERNAME: neo4j
+          NEO4J_PASSWORD: not-a-real-password
         run: uv run pytest -q
 
   # ---------------------------------------------------------------- layer 3
