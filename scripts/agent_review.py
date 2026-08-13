@@ -36,7 +36,10 @@ from pydantic import BaseModel, Field
 # output — a gate that silently reviewed 10% of a change and said PASS is worse
 # than no gate at all.
 MAX_DIFF_CHARS = 60_000
-DEFAULT_MODEL = "gemini-2.0-flash"
+# Matches the default in config.py. Google retires model ids, so a hardcoded
+# older one turns CI red with a 404 on a day nobody touched the code — override
+# with REVIEW_MODEL rather than editing this.
+DEFAULT_MODEL = "gemini-3.6-flash"
 
 
 class Finding(BaseModel):
@@ -97,8 +100,11 @@ def _llm():
     key = os.getenv("GOOGLE_API_KEY")
     if not key:
         raise SystemExit("GOOGLE_API_KEY is not set (add it as a GitHub Actions secret)")
-    # temperature=0: a review that changes verdict between identical runs makes
-    # CI flaky, and flaky CI gets switched off.
+    # temperature=0 asks for determinism, because a review that changes verdict
+    # between identical runs makes CI flaky and flaky CI gets switched off.
+    # Caveat: the gemini-3.x flash models use fixed sampling and ignore this
+    # (they warn as much). Run-to-run stability there comes from the verifier
+    # pass and from the score being computed in gate.py, not from the model.
     return ChatGoogleGenerativeAI(
         model=os.getenv("REVIEW_MODEL", DEFAULT_MODEL),
         temperature=0.0,

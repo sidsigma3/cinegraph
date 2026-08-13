@@ -125,3 +125,9 @@ label on changes to `agents.py`, `resolve.py`, or the prompts.
 - Ruff is pinned exactly and its rule set is declared in `pyproject.toml`. With
   a floating version, a new ruff release turns CI red on a day nobody touched
   the code.
+- The same trap applies to model ids: Google retires them, and `gemini-2.0-flash`
+  already 404s. `REVIEW_MODEL` is set in the workflow so the fix is one line in
+  one place.
+- `temperature=0` is requested but the gemini-3.x flash models use fixed
+  sampling and ignore it. Run-to-run stability comes from the verifier pass and
+  from the score being arithmetic, not from the model being deterministic.

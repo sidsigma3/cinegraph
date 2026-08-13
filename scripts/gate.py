@@ -80,7 +80,7 @@ def main() -> int:
     lines = [
         SUMMARY_HEADER,
         (
-            f"**Score {score:.1f}** / 100 · threshold {args.min_score:.0f} · "
+            f"**Score {score:.1f}** / 100 | threshold {args.min_score:.0f} | "
             f"{len(findings)} confirmed, {len(data.get('refuted', []))} refuted\n\n"
         ),
     ]

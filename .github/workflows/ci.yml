@@ -71,7 +71,7 @@ jobs:
       - name: Review
         env:
           GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
-          REVIEW_MODEL: gemini-2.0-flash
+          REVIEW_MODEL: gemini-3.6-flash
         run: uv run python scripts/agent_review.py --diff pr.diff --out review.json
 
       - name: Gate
