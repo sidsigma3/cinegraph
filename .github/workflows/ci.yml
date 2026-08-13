@@ -36,6 +36,13 @@ jobs:
         # its own commit — not a side effect of turning CI on.
         run: uv run ruff format --check scripts
       - name: Tests
+        env:
+          # The runner has no .env. Two tests in test_offline.py inspect how a
+          # connection would be built without ever opening one, so they need a
+          # parseable URL rather than a live database. Deliberately fake: if a
+          # test ever really connects, it fails loudly here instead of silently
+          # passing against someone's real Postgres.
+          DATABASE_URL: postgresql://ci:ci@localhost:5432/ci
         run: uv run pytest -q
 
   # ---------------------------------------------------------------- layer 3
