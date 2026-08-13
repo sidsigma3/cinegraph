@@ -1,0 +1,35 @@
+# Layer 1 of the gate: fast, local, deterministic.
+#
+# Budget: under 3 seconds. Nothing that calls a model or a database belongs
+# here — a slow pre-commit hook is a hook people bypass with --no-verify.
+#
+#   uv run pre-commit install
+#   uv run pre-commit run --all-files    # first time, to fix the backlog
+
+repos:
+  # Keep `rev` in step with the pinned ruff in pyproject.toml, or the hook and
+  # CI will disagree about what "clean" means.
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.16.2
+    hooks:
+      - id: ruff
+        args: [--fix]
+      - id: ruff-format
+        files: ^scripts/     # see the note in ci.yml about src/ formatting
+
+  # The one check that matters most here: .env is gitignored, but a key pasted
+  # into a docstring or a notebook is not.
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: v8.23.1
+    hooks:
+      - id: gitleaks
+
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v5.0.0
+    hooks:
+      - id: check-added-large-files
+        args: [--maxkb=1024]
+      - id: check-merge-conflict
+      - id: check-yaml
+      - id: end-of-file-fixer
+      - id: trailing-whitespace

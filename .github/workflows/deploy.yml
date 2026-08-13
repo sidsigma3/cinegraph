@@ -1,0 +1,56 @@
+# CD. Fires on a version tag, not on every push to main — you decide when a
+# release happens, the pipeline decides whether it is allowed to.
+#
+#   git tag v0.1.1 && git push origin v0.1.1
+#
+# The manual approval knob is `environment: production`. Configure required
+# reviewers under Settings -> Environments -> production. Until you do, this
+# deploys without asking.
+
+name: Deploy
+
+on:
+  push:
+    tags: ["v*"]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - run: uv sync --dev
+      - run: uv run ruff check src tests scripts
+      - run: uv run pytest -q
+      - name: Build the wheel
+        run: uv build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+
+  deploy:
+    runs-on: ubuntu-latest
+    needs: verify
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+
+      # Replace this step with the real target. For CineGraph that is likely:
+      #   - docker build/push of the `cinegraph mcp` server, and
+      #   - `cinegraph embed --rebuild` / `cinegraph graph rebuild` to refresh
+      #     the derived stores if the ontology changed.
+      # Keep the derived-store rebuild idempotent: this step can run twice.
+      - name: Deploy
+        run: |
+          echo "TODO: ship dist/ to the real target"
+          ls -la dist/
+
+      - name: Smoke test
+        run: echo "TODO: hit the deployed MCP server and assert it answers"

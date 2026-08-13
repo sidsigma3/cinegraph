@@ -1,0 +1,5 @@
+# CI runs on ubuntu; you commit from Windows. Normalise in the repo so the
+# runner never sees CRLF and shell scripts in workflows behave.
+* text=auto eol=lf
+*.png binary
+*.zip binary

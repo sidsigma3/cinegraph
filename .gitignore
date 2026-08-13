@@ -1,0 +1,18 @@
+.env
+.venv/
+__pycache__/
+*.py[cod]
+.uv/
+dist/
+build/
+*.egg-info/
+ml-latest-small/
+ml-latest-small.zip
+.ruff_cache/
+.pytest_cache/
+
+# CI artifacts — regenerated every run, never committed.
+# evals-baseline.json IS committed: it is the threshold the gate compares against.
+pr.diff
+review.json
+evals.json

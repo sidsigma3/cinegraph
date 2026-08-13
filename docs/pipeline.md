@@ -1,0 +1,127 @@
+# The gate
+
+Four layers, cheapest first. Each one only runs if the layer before it passed,
+so a typo never costs a model call.
+
+| Layer | Where | Blocks | Budget | Kind |
+|---|---|---|---|---|
+| 1 · `.pre-commit-config.yaml` | your laptop | `git commit` | < 3s | deterministic |
+| 2 · `ci.yml` → `static` | GitHub runner | the **merge** | ~1 min | deterministic |
+| 3 · `ci.yml` → `agent-review` | GitHub runner | the merge | ~1 min | probabilistic |
+| 4 · `evals.yml` | GitHub runner | the merge / nightly alarm | ~5 min | deterministic |
+
+Two things are worth understanding before touching any of it.
+
+**A workflow blocks nothing by itself.** It reports pass or fail. The blocking
+comes from *Settings → Branches → branch protection rule on `main` → Require
+status checks to pass*. Until you add `static` to that list, a red X is only a
+red X.
+
+**A pipeline cannot un-commit a commit.** What gets gated is the *merge into
+`main`*, which is why the real work happens on pull requests and why layer 1 is
+deliberately tiny — a slow `pre-commit` hook is a hook people bypass.
+
+## Deterministic vs probabilistic
+
+Layers 1, 2 and 4 give the same answer for the same input, every time. They are
+hard blockers with no override.
+
+Layer 3 is an LLM. It is a fast, cheap reviewer that is occasionally confidently
+wrong, so it is scoped differently: **the deterministic checks decide whether
+the code is allowed; the agent decides whether a human should look.**
+
+Three design choices make its output stable enough to gate on at all:
+
+- **Three narrow lenses** (correctness, security, maintainability) instead of
+  one agent asked to find everything. Narrow prompts find bugs; broad prompts
+  find style nits.
+- **An adversarial verifier.** Every finding goes back to a fresh call whose only
+  job is to refute it. This is the step that removes false alarms, and false
+  alarms are the reason most teams delete their LLM reviewer.
+- **The model never produces the score.** It produces findings with a severity
+  and a confidence; [`gate.py`](../scripts/gate.py) turns those into a number
+  with arithmetic. That makes the score reproducible, tunable without prompt
+  edits, and explainable to whoever's PR it just blocked.
+
+```
+score = 100 − Σ WEIGHTS[severity] × confidence
+```
+
+## Policy
+
+| Condition | Result |
+|---|---|
+| any ruff or pytest failure | fail — always |
+| a case that passed on baseline now fails | fail |
+| eval pass rate drops > 5 points | fail |
+| any `blocker` finding | fail |
+| score < 80 | fail |
+| 80 ≤ score < 90 | pass, human approval required |
+| score ≥ 90 | auto-merge eligible |
+
+## Setup, once
+
+```bash
+uv sync --dev
+uv run pre-commit install                 # layer 1
+
+gh secret set GOOGLE_API_KEY              # layer 3 — use a separate CI key
+gh secret set STAGING_DATABASE_URL        # layer 4
+gh secret set STAGING_NEO4J_URI
+gh secret set STAGING_NEO4J_USER
+gh secret set STAGING_NEO4J_PASSWORD
+```
+
+Then in the GitHub UI:
+
+1. *Settings → Branches* → protect `main`, require the `static` check.
+2. *Settings → Environments* → create `production`, add yourself as a required
+   reviewer. That is the manual approval step before a deploy.
+
+## Turning the agent gate on
+
+`agent-review` ships with `--advisory`, so it reports a score and never blocks.
+Leave it that way for about two weeks and read every finding. Then tune
+`WEIGHTS` and the lens prompts in [`agent_review.py`](../scripts/agent_review.py)
+against what it actually reports on this codebase, drop the `--advisory` flag,
+and add `agent-review` to the required checks.
+
+Turning an untuned LLM gate on as a hard blocker on day one is the most reliable
+way to get it deleted by day three.
+
+## The eval baseline
+
+`evals-baseline.json` is the contract for layer 4. It does not exist yet —
+the first run of `evals.yml` writes it and passes. After that, a drop in pass
+rate fails the job.
+
+When you *deliberately* change quality expectations (adding harder cases,
+changing the model), accept a new baseline in its own commit:
+
+```bash
+uv run cinegraph eval local --json evals.json
+cp evals.json evals-baseline.json
+git commit evals-baseline.json -m "eval: accept new baseline"
+```
+
+`evals.yml` is not part of the per-PR path, because `cinegraph eval local`
+needs a loaded Postgres, a populated Neo4j and real model calls. It runs
+nightly, on demand, and on any PR carrying the `run-evals` label — use that
+label on changes to `agents.py`, `resolve.py`, or the prompts.
+
+## Costs and gotchas
+
+- Only the **diff** is sent to the model, capped at 60k chars, and truncation is
+  reported. A gate that silently reviewed 10% of a change and said PASS is worse
+  than no gate.
+- `agent-review` skips PRs from forks: forked PRs do not receive repository
+  secrets, so the job would fail on a missing key.
+- A crashing lens fails the job rather than returning an empty list. Otherwise
+  "the reviewer died" would be indistinguishable from "the reviewer found
+  nothing".
+- Prompt injection is assumed: the diff is data, findings are structured (the
+  model has no way to emit "approved"), and the deterministic layers run
+  independently of anything the model says.
+- Ruff is pinned exactly and its rule set is declared in `pyproject.toml`. With
+  a floating version, a new ruff release turns CI red on a day nobody touched
+  the code.

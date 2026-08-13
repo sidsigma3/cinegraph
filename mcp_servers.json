@@ -1,0 +1,45 @@
+{
+  "_comment": "External MCP servers CineGraph may call OUT to. Nothing is bundled. NOTE: most published servers still target mcp<2 (SDK 2.0 renamed McpError -> MCPError). stdio runs each server in its OWN process, so pinning the child with `uvx --with 'mcp<2'` costs us nothing.",
+  "servers": {
+    "duckduckgo": {
+      "_note": "Answers questions. No API key, so the search path works out of the box; swap in exa or brave below for better results once you have a key.",
+      "command": "uvx",
+      "args": [
+        "--with",
+        "mcp<2",
+        "duckduckgo-mcp-server"
+      ]
+    },
+    "fetch": {
+      "_note": "URL-only: `fetch` requires a url, so it contributes nothing to a question lookup and enrich.py skips it. Kept configured for reading a page we already have the address of.",
+      "command": "uvx",
+      "args": [
+        "--with",
+        "mcp<2",
+        "mcp-server-fetch"
+      ]
+    }
+  },
+  "_disabled_examples": {
+    "exa": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "exa-mcp-server"
+      ],
+      "env": {
+        "EXA_API_KEY": "your-key"
+      }
+    },
+    "brave": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "@modelcontextprotocol/server-brave-search"
+      ],
+      "env": {
+        "BRAVE_API_KEY": "your-key"
+      }
+    }
+  }
+}

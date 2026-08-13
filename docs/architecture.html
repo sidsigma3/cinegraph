@@ -1,0 +1,1526 @@
+<title>CineGraph — Architecture</title>
+
+<style>
+  /* ---------- tokens ---------- */
+  :root{
+    --paper:#f7f5fb; --surface:#ffffff; --sunk:#efecf7;
+    --sheet:#fcfbfe;                    /* diagrams stay light in both themes */
+    --ink:#16131f; --ink-2:#3c3650; --ink-3:#6d667e;
+    --line:#dedae9; --line-2:#c9c3da;
+
+    --pg:#2a5ea8;   --pg-bg:#e2ecfa;    /* store 1 · postgres  */
+    --vec:#5b47b0;  --vec-bg:#e7e2f7;   /* store 2 · pgvector  */
+    --neo:#a8690f;  --neo-bg:#f8ebd6;   /* store 3 · neo4j     */
+    --good:#2c6e49; --good-bg:#dcefe4;
+    --warn:#a8300f; --warn-bg:#fae3dc;
+
+    --accent:var(--vec);
+    --shadow:0 1px 2px rgba(22,19,31,.05), 0 10px 30px -18px rgba(22,19,31,.35);
+
+    --mono:ui-monospace,"Cascadia Mono",Consolas,"SF Mono",Menlo,monospace;
+    --sans:ui-sans-serif,-apple-system,"Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;
+    --serif:"Iowan Old Style","Palatino Linotype",Palatino,"Book Antiqua",Georgia,serif;
+  }
+  @media (prefers-color-scheme:dark){
+    :root{
+      --paper:#0d0b12; --surface:#161320; --sunk:#1d1928;
+      --ink:#ebe8f3; --ink-2:#b6b0c6; --ink-3:#847d97;
+      --line:#282334; --line-2:#3a3349;
+      --pg:#7fb0e8;  --pg-bg:#16233a;
+      --vec:#a99af0; --vec-bg:#211c38;
+      --neo:#e0a94a; --neo-bg:#2e2313;
+      --good:#5fb083; --good-bg:#14291e;
+      --warn:#e08a6a; --warn-bg:#2e1a13;
+      --shadow:0 1px 2px rgba(0,0,0,.5), 0 10px 30px -18px rgba(0,0,0,.9);
+    }
+  }
+  :root[data-theme="light"]{
+    --paper:#f7f5fb; --surface:#ffffff; --sunk:#efecf7;
+    --ink:#16131f; --ink-2:#3c3650; --ink-3:#6d667e;
+    --line:#dedae9; --line-2:#c9c3da;
+    --pg:#2a5ea8; --pg-bg:#e2ecfa;
+    --vec:#5b47b0; --vec-bg:#e7e2f7;
+    --neo:#a8690f; --neo-bg:#f8ebd6;
+    --good:#2c6e49; --good-bg:#dcefe4;
+    --warn:#a8300f; --warn-bg:#fae3dc;
+    --shadow:0 1px 2px rgba(22,19,31,.05), 0 10px 30px -18px rgba(22,19,31,.35);
+  }
+  :root[data-theme="dark"]{
+    --paper:#0d0b12; --surface:#161320; --sunk:#1d1928;
+    --ink:#ebe8f3; --ink-2:#b6b0c6; --ink-3:#847d97;
+    --line:#282334; --line-2:#3a3349;
+    --pg:#7fb0e8; --pg-bg:#16233a;
+    --vec:#a99af0; --vec-bg:#211c38;
+    --neo:#e0a94a; --neo-bg:#2e2313;
+    --good:#5fb083; --good-bg:#14291e;
+    --warn:#e08a6a; --warn-bg:#2e1a13;
+    --shadow:0 1px 2px rgba(0,0,0,.5), 0 10px 30px -18px rgba(0,0,0,.9);
+  }
+
+  /* ---------- base ---------- */
+  body{background:var(--paper);color:var(--ink);font-family:var(--sans);
+       font-size:16px;line-height:1.65;-webkit-font-smoothing:antialiased;}
+  .page{max-width:1060px;margin:0 auto;padding:44px 22px 110px;
+        display:flex;flex-direction:column;gap:58px;}
+
+  h1,h2,h3,h4{margin:0;text-wrap:balance;font-family:var(--serif);font-weight:600;line-height:1.18;}
+  h1{font-size:clamp(32px,4.6vw,50px);letter-spacing:-.02em;}
+  h2{font-size:clamp(23px,2.7vw,30px);letter-spacing:-.012em;}
+  h3{font-size:19px;}
+  h4{font-size:15.5px;}
+  p{margin:0;max-width:70ch;color:var(--ink-2);}
+  .lede{font-size:18px;max-width:64ch;color:var(--ink-2);}
+
+  .eyebrow{font-family:var(--mono);font-size:11px;letter-spacing:.15em;
+           text-transform:uppercase;color:var(--accent);font-weight:600;}
+  code{font-family:var(--mono);font-size:.86em;background:var(--sunk);
+       padding:.12em .4em;border-radius:3px;color:var(--ink);}
+  pre{margin:0;background:var(--sunk);border:1px solid var(--line);border-radius:7px;
+      padding:14px 16px;overflow-x:auto;}
+  pre code{background:none;padding:0;font-size:12.5px;line-height:1.62;}
+
+  section{display:flex;flex-direction:column;gap:20px;scroll-margin-top:20px;}
+  .head{display:flex;flex-direction:column;gap:9px;}
+  hr.rule{height:1px;background:var(--line);border:0;margin:0;}
+
+  /* ---------- diagram sheets: light in both themes ---------- */
+  .sheet{background:var(--sheet);border:1px solid var(--line-2);border-radius:8px;
+         box-shadow:var(--shadow);padding:22px 18px;overflow-x:auto;
+         /* the sheet stays light in dark mode so the diagrams' fixed ink stays legible */}
+  .sheet .mermaid{display:block;}
+  /* The runtime sets `.mermaid-diagram svg{max-width:100%}`, which shrinks a wide
+     diagram until its labels are unreadable. Let it render at natural size and
+     scroll inside the sheet instead — legible beats fitted. */
+  .sheet svg{max-width:none !important;width:auto !important;height:auto !important;
+             display:block;margin:0 auto;}
+
+  /* ---- force diagram ink dark ------------------------------------------
+     The %%{init}%% theme directive is not reliably honoured by the mermaid
+     runtime, so in dark mode labels render light — invisible on these
+     deliberately-light sheets. Colour is pinned here instead, where nothing
+     can override it. Text and backgrounds only: node fills are left alone so
+     the per-store hues from classDef survive.
+     Two label modes are covered: htmlLabels on gives <span>/<div> needing
+     `color`, htmlLabels off gives <text>/<tspan> needing `fill`. ---------- */
+  .sheet svg text,.sheet svg tspan{fill:#16131f !important;}
+  .sheet svg .nodeLabel,.sheet svg .edgeLabel,.sheet svg .label,
+  .sheet svg foreignObject div,.sheet svg foreignObject span,
+  .sheet svg p{color:#16131f !important;}
+
+  /* edge labels sit on top of connectors — give them an opaque backing */
+  .sheet svg .edgeLabel rect,.sheet svg .edgeLabel .labelBkg{fill:#ffffff !important;}
+  .sheet svg .edgeLabel foreignObject div,
+  .sheet svg .edgeLabel span{background-color:#ffffff !important;color:#16131f !important;}
+
+  /* subgraph containers */
+  .sheet svg .cluster rect{fill:#f2f0f8 !important;stroke:#a89fbe !important;}
+  .sheet svg .cluster text,.sheet svg .cluster-label div{fill:#16131f !important;color:#16131f !important;}
+
+  /* connectors */
+  .sheet svg .flowchart-link,.sheet svg .edgePath .path,
+  .sheet svg .transition{stroke:#4a4460 !important;}
+  .sheet svg marker path,.sheet svg .arrowheadPath{fill:#4a4460 !important;stroke:#4a4460 !important;}
+
+  /* sequence diagram — theme-driven, so fills need pinning too */
+  .sheet svg .actor{fill:#e5dff7 !important;stroke:#5b47b0 !important;}
+  .sheet svg text.actor,.sheet svg text.actor tspan{fill:#1a1330 !important;}
+  .sheet svg .actor-line{stroke:#8a83a0 !important;}
+  .sheet svg .messageLine0,.sheet svg .messageLine1{stroke:#3c3650 !important;}
+  .sheet svg .messageText{fill:#16131f !important;}
+  .sheet svg .note{fill:#fdf3dc !important;stroke:#a8690f !important;}
+  .sheet svg .noteText,.sheet svg .noteText tspan{fill:#2e1d05 !important;}
+  .sheet svg .labelBox{fill:#f7e7cd !important;stroke:#a8690f !important;}
+  .sheet svg .labelText,.sheet svg .labelText tspan,
+  .sheet svg .loopText,.sheet svg .loopText tspan{fill:#2e1d05 !important;}
+  .sheet svg .loopLine{stroke:#a8690f !important;}
+  .sheet svg .sequenceNumber{fill:#ffffff !important;}
+
+  /* state diagram */
+  .sheet svg .statediagram-state rect,.sheet svg .statediagram-cluster rect,
+  .sheet svg g.stateGroup rect{fill:#e5dff7 !important;stroke:#5b47b0 !important;}
+  .sheet svg .statediagram-note rect{fill:#fdf3dc !important;stroke:#a8690f !important;}
+  .sheet svg g.stateGroup text,.sheet svg .stateLabel,
+  .sheet svg .statediagram-note text{fill:#16131f !important;}
+
+  .cap{font-family:var(--mono);font-size:11.5px;color:var(--ink-3);}
+  .cap::before{content:"↔ scroll sideways if the diagram is wide · ";opacity:.7;}
+
+  /* ---------- grids & cards ---------- */
+  .grid{display:grid;gap:15px;}
+  .g2{grid-template-columns:repeat(auto-fit,minmax(300px,1fr));}
+  .g3{grid-template-columns:repeat(auto-fit,minmax(238px,1fr));}
+  .card{background:var(--surface);border:1px solid var(--line);border-radius:8px;
+        padding:18px;display:flex;flex-direction:column;gap:10px;}
+  .card p{font-size:14.2px;}
+  .card pre{background:var(--paper);}
+
+  /* store identity — a left stripe, one hue per store, used everywhere */
+  .store{border-left:3px solid var(--line-2);}
+  .store.pg{border-left-color:var(--pg);}
+  .store.vec{border-left-color:var(--vec);}
+  .store.neo{border-left-color:var(--neo);}
+
+  .chip{display:inline-flex;align-items:center;gap:6px;align-self:flex-start;
+        font-family:var(--mono);font-size:10.5px;letter-spacing:.09em;text-transform:uppercase;
+        font-weight:650;padding:3px 9px;border-radius:4px;}
+  .chip.pg{color:var(--pg);background:var(--pg-bg);}
+  .chip.vec{color:var(--vec);background:var(--vec-bg);}
+  .chip.neo{color:var(--neo);background:var(--neo-bg);}
+  .chip.good{color:var(--good);background:var(--good-bg);}
+  .chip.warn{color:var(--warn);background:var(--warn-bg);}
+
+  /* ---------- tables ---------- */
+  .tw{overflow-x:auto;border:1px solid var(--line);border-radius:8px;background:var(--surface);}
+  table{border-collapse:collapse;width:100%;min-width:540px;font-size:14px;}
+  th,td{text-align:left;padding:11px 14px;border-bottom:1px solid var(--line);vertical-align:top;}
+  thead th{font-family:var(--mono);font-size:10.5px;letter-spacing:.09em;text-transform:uppercase;
+           color:var(--ink-3);font-weight:650;background:var(--sunk);}
+  tbody tr:last-child td{border-bottom:0;}
+  td.num{font-family:var(--mono);font-variant-numeric:tabular-nums;white-space:nowrap;}
+  td.mono{font-family:var(--mono);font-size:12.4px;}
+
+  /* lifecycle step table */
+  tr.phase td{background:var(--sunk);font-family:var(--mono);font-size:10.5px;
+              letter-spacing:.1em;text-transform:uppercase;color:var(--ink-3);font-weight:650;}
+  td.step{font-family:var(--mono);font-size:12px;font-weight:700;white-space:nowrap;}
+  .rw{font-family:var(--mono);font-size:10px;letter-spacing:.07em;font-weight:700;
+      padding:2px 6px;border-radius:3px;white-space:nowrap;}
+  .rw.r{color:var(--pg);background:var(--pg-bg);}
+  .rw.w{color:var(--warn);background:var(--warn-bg);}
+  .rw.c{color:var(--vec);background:var(--vec-bg);}
+  td.hot{color:var(--warn);font-weight:600;}
+
+  /* ---------- notes ---------- */
+  .note{border-left:2px solid var(--accent);background:var(--sunk);
+        padding:14px 18px;border-radius:0 6px 6px 0;}
+  .note p{color:var(--ink);font-size:14.2px;}
+  .note.good{border-left-color:var(--good);background:var(--good-bg);}
+  .note.warn{border-left-color:var(--warn);background:var(--warn-bg);}
+  .note strong{color:var(--ink);}
+
+  ul,ol{margin:0;padding-left:20px;color:var(--ink-2);font-size:14.2px;}
+  li{margin:5px 0;}
+  li::marker{color:var(--accent);}
+
+  /* ---------- step rows ---------- */
+  .step{display:grid;grid-template-columns:auto 1fr;gap:16px;align-items:start;
+        background:var(--surface);border:1px solid var(--line);border-radius:8px;padding:17px 18px;}
+  .step .n{font-family:var(--mono);font-size:11.5px;font-weight:700;color:var(--accent);
+           background:var(--sunk);padding:3px 8px;border-radius:4px;white-space:nowrap;}
+  .step .body{display:flex;flex-direction:column;gap:8px;min-width:0;}
+  .step .body p{font-size:14.2px;}
+
+  footer{color:var(--ink-3);font-size:13px;font-family:var(--mono);}
+  a{color:var(--accent);}
+  a:focus-visible{outline:2px solid var(--accent);outline-offset:3px;}
+  @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important;}}
+</style>
+
+<div class="page">
+
+  <!-- ================= HEADER ================= -->
+  <header style="display:flex;flex-direction:column;gap:15px;">
+    <div class="eyebrow">Architecture &amp; data flow · verified against live infrastructure</div>
+    <h1>CineGraph</h1>
+    <p class="lede">
+      One dataset — 9,742 films and 100,836 ratings — stored three ways, then three agents
+      that each retrieve from a different store. Not because three is a nice number, but
+      because each store answers a question the other two physically cannot.
+    </p>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;">
+      <span class="chip pg">postgres · facts</span>
+      <span class="chip vec">pgvector · meaning</span>
+      <span class="chip neo">neo4j · connections</span>
+      <span class="chip good">all three live</span>
+    </div>
+  </header>
+
+  <hr class="rule">
+
+  <!-- ================= 1. THE WHOLE SYSTEM ================= -->
+  <section id="system">
+    <div class="head">
+      <div class="eyebrow">01 · The whole system</div>
+      <h2>One source of truth, two projections</h2>
+      <p>
+        Everything hangs on one rule: <strong>only Postgres holds facts.</strong> pgvector and
+        Neo4j are derived views that can be deleted and rebuilt at any time. Read the diagram
+        as two halves — the write path down the left, the read path across the bottom.
+      </p>
+    </div>
+
+    <div class="sheet">
+<pre class="mermaid">
+%%{init:{'theme':'base','themeVariables':{'fontFamily':'ui-sans-serif,system-ui,sans-serif','fontSize':'15px','textColor':'#16131f','lineColor':'#4a4460','edgeLabelBackground':'#ffffff','clusterBkg':'#f2f0f8','clusterBorder':'#a89fbe','titleColor':'#16131f'},'flowchart':{'useMaxWidth':false,'htmlLabels':true,'curve':'basis','nodeSpacing':50,'rankSpacing':62}}}%%
+flowchart TB
+  CSV[("The 4 MovieLens CSV files")]
+  CSV -->|"load.py loads them once"| PG
+
+  PG[("POSTGRES — the source of truth<br/>9,742 movies · 100,836 ratings<br/>3,683 tags · ingest_runs")]
+
+  PG -->|"embed.py rebuilds this"| VEC[("PGVECTOR — the meaning<br/>movie_vectors, one 768-dim<br/>embedding per film")]
+  PG -->|"graph.py rebuilds this"| NEO[("NEO4J — the connections<br/>Movie, User and Genre nodes<br/>joined by RATED and IN_GENRE")]
+
+  Q(["Your query"]) --> CMP["compare.py<br/>sends it to all three, unchanged"]
+  Q --> AG["agents.py<br/>runs all three in a fixed order"]
+
+  CMP -.->|"ILIKE"| PG
+  CMP -.->|"cosine"| VEC
+  CMP -.->|"Cypher"| NEO
+
+  AG -.->|"agent 1"| VEC
+  AG -.->|"agent 2"| NEO
+  AG -.->|"agent 3"| PG
+
+  classDef pg fill:#dbe8f8,stroke:#2a5ea8,color:#101d2e,stroke-width:2px
+  classDef vec fill:#e5dff7,stroke:#5b47b0,color:#1a1330,stroke-width:2px
+  classDef neo fill:#f7e7cd,stroke:#a8690f,color:#2e1d05,stroke-width:2px
+  classDef src fill:#ffffff,stroke:#6d667e,color:#16131f,stroke-width:1.5px
+  classDef ent fill:#edeaf5,stroke:#3c3650,color:#16131f,stroke-width:1.5px
+  class PG pg
+  class VEC vec
+  class NEO neo
+  class CSV,CMP,AG src
+  class Q ent
+</pre>
+    </div>
+    <div class="cap">Postgres is the only store you would ever back up — the other two regenerate from it</div>
+
+    <div class="grid g3">
+      <div class="card store pg">
+        <span class="chip pg">store 1 · SQL</span>
+        <h4>Postgres — the facts</h4>
+        <p><em>"top-rated sci-fi with 100+ ratings"</em></p>
+        <p>Exact filters, joins, aggregates. Literal and fast, and completely blind to meaning.</p>
+      </div>
+      <div class="card store vec">
+        <span class="chip vec">store 2 · SQL + &lt;=&gt;</span>
+        <h4>pgvector — the meaning</h4>
+        <p><em>"dreamlike film about memory"</em></p>
+        <p>Finds films whose text contains none of those words. Same database, same connection — just a column type.</p>
+      </div>
+      <div class="card store neo">
+        <span class="chip neo">store 3 · Cypher</span>
+        <h4>Neo4j — the connections</h4>
+        <p><em>"how is Toy Story connected to Blade Runner?"</em></p>
+        <p>Variable-depth traversal over who rated what. The query SQL does worst.</p>
+      </div>
+    </div>
+
+    <div class="note">
+      <p>
+        <strong>Two databases, three shapes.</strong> pgvector is not a separate service — it is a
+        column type inside Postgres. That is why shapes 1 and 2 combine in a <em>single</em>
+        statement: <em>"films that feel like this, made after 2000, that 100+ people rated."</em>
+        A standalone vector service needs two round trips and manual reconciliation.
+      </p>
+    </div>
+  </section>
+
+  <!-- ================= LIFECYCLE ================= -->
+  <section id="lifecycle">
+    <div class="head">
+      <div class="eyebrow">02 · Full lifecycle</div>
+      <h2>Every read and write, from CSV to answer</h2>
+      <p>
+        One diagram for the whole journey. Each box is a single step, numbered so it can be
+        named: <strong>W</strong> steps ingest, <strong>V</strong> steps build the vector
+        projection, <strong>G</strong> steps build the graph, <strong>R</strong> steps serve a
+        query. Every box states which store it touches and whether it reads or writes.
+      </p>
+    </div>
+
+    <div class="sheet">
+<pre class="mermaid">
+%%{init:{'theme':'base','themeVariables':{'fontFamily':'ui-sans-serif,system-ui,sans-serif','fontSize':'15px','textColor':'#16131f','lineColor':'#4a4460','edgeLabelBackground':'#ffffff','clusterBkg':'#f2f0f8','clusterBorder':'#a89fbe','titleColor':'#16131f'},'flowchart':{'useMaxWidth':false,'htmlLabels':true,'curve':'basis','nodeSpacing':48,'rankSpacing':58}}}%%
+flowchart TB
+  subgraph ING["PHASE 1 · INGEST — run once, or whenever the data changes"]
+    direction TB
+    W1["W1 · READ disk<br/>the 4 CSV files, 1 MB"]
+    W2["W2 · WRITE Postgres<br/>create schema, tables, indexes"]
+    W3["W3 · WRITE Postgres<br/>9,742 movies, 100,836 ratings, 3,683 tags"]
+    W4["W4 · WRITE Postgres<br/>close the ingest_runs row"]
+    W1 --> W2 --> W3 --> W4
+  end
+
+  subgraph VEC["PHASE 2 · BUILD THE VECTOR PROJECTION — rebuildable"]
+    direction TB
+    V1["V1 · READ Postgres<br/>every movie joined to its top 8 tags"]
+    V2["V2 · CALL Gemini<br/>195 batches of 50, back as 768-dim vectors"]
+    V3["V3 · WRITE Postgres<br/>9,742 rows into movie_vectors"]
+    V1 --> V2 --> V3
+  end
+
+  subgraph GRA["PHASE 3 · BUILD THE GRAPH PROJECTION — rebuildable"]
+    direction TB
+    G1["G1 · WRITE Neo4j<br/>4 uniqueness constraints, before any data"]
+    G2["G2 · READ Postgres<br/>movies, then users, then ratings"]
+    G3["G3 · WRITE Neo4j<br/>10,371 nodes: Movie, User, Genre"]
+    G4["G4 · WRITE Neo4j<br/>122,886 edges, 1,000 per transaction"]
+    G1 --> G2 --> G3 --> G4
+  end
+
+  subgraph SRV["PHASE 4 · SERVE A QUERY — every single request"]
+    direction TB
+    Q(["your query string"])
+    R0["R0 · READ Postgres<br/>load the checkpoint for this thread_id"]
+    R1["R1 · CALL Gemini<br/>interpret into mood, seeds and hard filters"]
+    R2["R2 · READ pgvector<br/>mood becomes up to 4 seed films"]
+    R3{"R3 · did anything clear<br/>the 0.62 floor?"}
+    R4["R4 · READ Neo4j<br/>2 hops from each seed, 40 candidates"]
+    R5["R5 · READ Postgres<br/>avg stars, rating counts, hard filters"]
+    R6["R6 · CALL Gemini<br/>write 5 picks over those real numbers"]
+    R7["R7 · WRITE Postgres<br/>checkpoint the state under thread_id"]
+    OUT(["your answer"])
+    Q --> R0 --> R1 --> R2 --> R3
+    R3 -->|"yes"| R4 --> R5 --> R6 --> R7 --> OUT
+    R3 -->|"no, give up honestly"| R7
+  end
+
+  W4 --> V1
+  W4 --> G1
+  V3 -.->|"serves R2"| SRV
+  G4 -.->|"serves R4"| SRV
+
+  classDef pgS fill:#dbe8f8,stroke:#2a5ea8,color:#101d2e,stroke-width:1.5px
+  classDef vecS fill:#e5dff7,stroke:#5b47b0,color:#1a1330,stroke-width:1.5px
+  classDef neoS fill:#f7e7cd,stroke:#a8690f,color:#2e1d05,stroke-width:1.5px
+  classDef llmS fill:#e6f0e9,stroke:#2c6e49,color:#0f2418,stroke-width:1.5px
+  classDef ent fill:#edeaf5,stroke:#3c3650,color:#16131f,stroke-width:1.5px
+  class W1,W2,W3,W4,V1,V3,G2,R0,R5,R7 pgS
+  class V2,R1,R6 llmS
+  class R2 vecS
+  class G1,G3,G4,R4 neoS
+  class Q,OUT,R3 ent
+</pre>
+    </div>
+    <div class="cap">green = an external model call · blue = Postgres · violet = pgvector · amber = Neo4j</div>
+
+    <p>
+      Phases 1–3 run on your schedule. Phase 4 runs on every request — so the only steps whose
+      cost repeats are <code>R0</code>–<code>R7</code>. That distinction is where any
+      optimisation conversation should start.
+    </p>
+
+    <div class="tw">
+      <table>
+        <thead>
+          <tr><th>Step</th><th>Module</th><th>Store</th><th>Op</th><th>What moves</th><th>Cost</th></tr>
+        </thead>
+        <tbody>
+          <tr class="phase"><td colspan="6">Phase 1 · ingest — load.py</td></tr>
+          <tr><td class="step">W1</td><td class="mono">load.py</td><td>disk</td><td><span class="rw r">READ</span></td><td>4 CSV files parsed row by row</td><td>1 MB</td></tr>
+          <tr><td class="step">W2</td><td class="mono">db.py</td><td>Postgres</td><td><span class="rw w">WRITE</span></td><td>schema, 4 tables, 4 indexes — idempotent DDL</td><td>1 statement</td></tr>
+          <tr><td class="step">W3a</td><td class="mono">load.py</td><td>Postgres</td><td><span class="rw w">WRITE</span></td><td>9,742 movies, year split out of title</td><td>2 batches</td></tr>
+          <tr><td class="step">W3b</td><td class="mono">load.py</td><td>Postgres</td><td><span class="rw r">READ</span></td><td>the movie_id set, to filter orphan ratings</td><td>1 query</td></tr>
+          <tr><td class="step">W3c</td><td class="mono">load.py</td><td>Postgres</td><td><span class="rw w">WRITE</span></td><td>100,836 ratings, then 3,683 tags</td><td class="hot">21 batches</td></tr>
+          <tr><td class="step">W4</td><td class="mono">load.py</td><td>Postgres</td><td><span class="rw w">WRITE</span></td><td>ingest_runs marked ok with a row count</td><td>1 statement</td></tr>
+
+          <tr class="phase"><td colspan="6">Phase 2 · vector projection — embed.py</td></tr>
+          <tr><td class="step">V1</td><td class="mono">embed.py</td><td>Postgres</td><td><span class="rw r">READ</span></td><td>each movie LEFT JOIN LATERAL its top 8 tags</td><td>1 query</td></tr>
+          <tr><td class="step">V2</td><td class="mono">embed.py</td><td>Gemini</td><td><span class="rw c">CALL</span></td><td>content strings out, 768-dim vectors back</td><td class="hot">195 API calls — the slowest step in the build</td></tr>
+          <tr><td class="step">V3</td><td class="mono">embed.py</td><td>Postgres</td><td><span class="rw w">WRITE</span></td><td>upsert into movie_vectors, normalised to unit length</td><td>195 batches</td></tr>
+
+          <tr class="phase"><td colspan="6">Phase 3 · graph projection — graph.py</td></tr>
+          <tr><td class="step">G1</td><td class="mono">graph.py</td><td>Neo4j</td><td><span class="rw w">WRITE</span></td><td>4 uniqueness constraints + 1 index — these make MERGE idempotent</td><td>5 statements</td></tr>
+          <tr><td class="step">G2a</td><td class="mono">graph.py</td><td>Postgres</td><td><span class="rw r">READ</span></td><td>9,742 movies with their genre string</td><td>1 query</td></tr>
+          <tr><td class="step">G3a</td><td class="mono">graph.py</td><td>Neo4j</td><td><span class="rw w">WRITE</span></td><td>Movie nodes + 19 Genre nodes + 22,050 IN_GENRE edges</td><td>2 batches</td></tr>
+          <tr><td class="step">G2b</td><td class="mono">graph.py</td><td>Postgres</td><td><span class="rw r">READ</span></td><td>610 distinct user_ids</td><td>1 query</td></tr>
+          <tr><td class="step">G3b</td><td class="mono">graph.py</td><td>Neo4j</td><td><span class="rw w">WRITE</span></td><td>610 User nodes</td><td>1 statement</td></tr>
+          <tr><td class="step">G2c</td><td class="mono">graph.py</td><td>Postgres</td><td><span class="rw r">READ</span></td><td>all 100,836 ratings into memory</td><td class="hot">1 query, ~100k rows held at once</td></tr>
+          <tr><td class="step">G4</td><td class="mono">graph.py</td><td>Neo4j</td><td><span class="rw w">WRITE</span></td><td>100,836 RATED edges with stars on the edge</td><td class="hot">101 transactions — the slowest step</td></tr>
+
+          <tr class="phase"><td colspan="6">Phase 4 · serve — agents.py · runs on every request</td></tr>
+          <tr><td class="step">R0</td><td class="mono">agents.py</td><td>Postgres</td><td><span class="rw r">READ</span></td><td>prior state for this thread_id — needs the session pooler</td><td>1 query</td></tr>
+          <tr><td class="step">R1</td><td class="mono">agents.py</td><td>Gemini</td><td><span class="rw c">CALL</span></td><td>free text becomes mood_text, seed_titles, hard_filters</td><td class="hot">1 API call</td></tr>
+          <tr><td class="step">R2a</td><td class="mono">agents.py</td><td>Postgres</td><td><span class="rw r">READ</span></td><td>ILIKE lookup for any film the user named outright</td><td>≤4 queries</td></tr>
+          <tr><td class="step">R2b</td><td class="mono">agents.py</td><td>Gemini</td><td><span class="rw c">CALL</span></td><td>mood_text becomes a 768-dim query vector</td><td class="hot">1 API call</td></tr>
+          <tr><td class="step">R2c</td><td class="mono">agents.py</td><td>pgvector</td><td><span class="rw r">READ</span></td><td>cosine top 8, anything under 0.62 discarded</td><td>1 query</td></tr>
+          <tr><td class="step">R3</td><td class="mono">agents.py</td><td>—</td><td>branch</td><td>seeds found? if not, skip straight to the honest refusal</td><td>free</td></tr>
+          <tr><td class="step">R4</td><td class="mono">agents.py</td><td>Neo4j</td><td><span class="rw r">READ</span></td><td>2-hop also_liked per seed, merged into 40 candidates</td><td>≤4 queries · no model call</td></tr>
+          <tr><td class="step">R5</td><td class="mono">agents.py</td><td>Postgres</td><td><span class="rw r">READ</span></td><td>avg stars, rating counts, then the ≥50 floor and hard filters</td><td>1 query</td></tr>
+          <tr><td class="step">R6</td><td class="mono">agents.py</td><td>Gemini</td><td><span class="rw c">CALL</span></td><td>5 picks written over numbers it was handed</td><td class="hot">1 API call</td></tr>
+          <tr><td class="step">R7</td><td class="mono">agents.py</td><td>Postgres</td><td><span class="rw w">WRITE</span></td><td>final state checkpointed under thread_id</td><td>1 statement</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="note">
+      <p>
+        <strong>Reading the cost column.</strong> Build-time hot spots (<code>V2</code>,
+        <code>G4</code>) cost you once and are already batched. Serve-time hot spots are the
+        three model calls — <code>R1</code>, <code>R2b</code> and <code>R6</code> — which repeat
+        on <em>every</em> query and dominate latency. Notice that <code>R4</code>, the step doing
+        the most conceptual work, is free of them entirely.
+      </p>
+    </div>
+  </section>
+
+  <!-- ================= 3. WRITE PATH ================= -->
+  <section id="write">
+    <div class="head">
+      <div class="eyebrow">03 · Write path</div>
+      <h2>How the data gets in</h2>
+      <p>
+        Three stages, strictly ordered. Nothing downstream of Postgres ever reads a CSV —
+        that is what keeps the projections regenerable.
+      </p>
+    </div>
+
+    <div class="sheet">
+<pre class="mermaid">
+%%{init:{'theme':'base','themeVariables':{'fontFamily':'ui-sans-serif,system-ui,sans-serif','fontSize':'15px','textColor':'#16131f','lineColor':'#4a4460','edgeLabelBackground':'#ffffff','clusterBkg':'#f2f0f8','clusterBorder':'#a89fbe','titleColor':'#16131f'},'flowchart':{'useMaxWidth':false,'htmlLabels':true,'curve':'basis','nodeSpacing':46,'rankSpacing':58}}}%%
+flowchart LR
+  subgraph S1["STAGE 1 · load.py → Postgres"]
+    direction TB
+    A1["read the 4 CSVs"]
+    A2["split year out of title<br/>'Toy Story (1995)'<br/>becomes 'Toy Story' + 1995"]
+    A3["executemany<br/>5,000 rows per batch"]
+    A4["wrap it all in<br/>an ingest_runs row"]
+    A1 --> A2 --> A3 --> A4
+  end
+
+  subgraph S2["STAGE 2 · embed.py → pgvector"]
+    direction TB
+    B1["SELECT movie<br/>+ its top 8 tags"]
+    B2["build the content string"]
+    B3["Gemini embed_documents<br/>50 per call · 768 dims"]
+    B4["normalise to unit length"]
+    B5["UPSERT into movie_vectors"]
+    B1 --> B2 --> B3 --> B4 --> B5
+  end
+
+  subgraph S3["STAGE 3 · graph.py → Neo4j"]
+    direction TB
+    C1["SELECT movies,<br/>users, ratings"]
+    C2["split the genre string<br/>into Genre nodes"]
+    C3["MERGE nodes<br/>5,000 per batch"]
+    C4["UNWIND RATED edges<br/>1,000 per transaction"]
+    C1 --> C2 --> C3 --> C4
+  end
+
+  S1 --> S2
+  S1 --> S3
+
+  classDef pgS fill:#dbe8f8,stroke:#2a5ea8,color:#101d2e,stroke-width:1.5px
+  classDef vecS fill:#e5dff7,stroke:#5b47b0,color:#1a1330,stroke-width:1.5px
+  classDef neoS fill:#f7e7cd,stroke:#a8690f,color:#2e1d05,stroke-width:1.5px
+  class A1,A2,A3,A4 pgS
+  class B1,B2,B3,B4,B5 vecS
+  class C1,C2,C3,C4 neoS
+</pre>
+    </div>
+    <div class="cap">stages 2 and 3 are independent — both read Postgres, neither reads the other</div>
+
+    <div class="grid g2">
+      <div class="card store vec">
+        <span class="chip vec">what gets embedded</span>
+        <h4>The content string decides retrieval quality</h4>
+<pre><code>"Toy Story (1995). Adventure, Animation,
+ Children. Tags: pixar, fun, toys."</code></pre>
+        <p>
+          Tags are user-written impressions — <code>mindfuck</code>, <code>dystopia</code>,
+          <code>time travel</code>. They carry mood that title and genre never do. Drop them and
+          re-embed, and <em>"dreamlike film about memory"</em> visibly degrades.
+        </p>
+      </div>
+      <div class="card store vec">
+        <span class="chip vec">what stays a column</span>
+        <h4>Why <code>movie_id</code> and <code>year</code> are not in that string</h4>
+        <p>
+          <strong>movie_id</strong> is an identifier, not meaning — embedded, its digits become
+          noise that pulls unrelated films together.
+        </p>
+        <p>
+          <strong>year</strong> needs <em>exact</em> comparison. "After 2000" is a range predicate;
+          embeddings only do fuzzy similarity, so they would happily return a 1999 film. As a
+          column, one statement does both: semantic ranking in <code>ORDER BY</code>, hard filter
+          in <code>WHERE</code>.
+        </p>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================= 3. GRAPH CONSTRUCTION ================= -->
+  <section id="graph">
+    <div class="head">
+      <div class="eyebrow">04 · Graph construction</div>
+      <h2>How the graph database is built</h2>
+      <p>
+        MovieLens hands you genres as one string: <code>"Action|Sci-Fi|Thriller"</code>. Stored as
+        a property, that string can only ever be <em>filtered</em>. Split into nodes and edges,
+        the same information can be <em>traversed</em> — and that difference is the entire reason
+        the third store exists.
+      </p>
+    </div>
+
+    <div class="sheet">
+<pre class="mermaid">
+%%{init:{'theme':'base','themeVariables':{'fontFamily':'ui-sans-serif,system-ui,sans-serif','fontSize':'15px','textColor':'#16131f','lineColor':'#4a4460','edgeLabelBackground':'#ffffff','clusterBkg':'#f2f0f8','clusterBorder':'#a89fbe','titleColor':'#16131f'},'flowchart':{'useMaxWidth':false,'htmlLabels':true,'curve':'basis','nodeSpacing':55,'rankSpacing':80}}}%%
+flowchart LR
+  subgraph PGSIDE["POSTGRES — rows"]
+    direction TB
+    R1["movies · 9,742 rows<br/>one genres column,<br/>one pipe-joined string"]
+    R2["ratings · 100,836 rows<br/>user_id, movie_id, stars"]
+  end
+
+  subgraph GRAPHSIDE["NEO4J — nodes and edges"]
+    direction TB
+    U(["User · 610<br/>user_id"])
+    M(["Movie · 9,742<br/>movie_id · title · year"])
+    G(["Genre · 19<br/>name"])
+    T(["Tag<br/>name · canonical"])
+
+    U -->|"RATED · stars<br/>100,836 edges"| M
+    M -->|"IN_GENRE<br/>22,050 edges"| G
+    M -->|"HAS_TAG"| T
+    T -->|"ALIAS_OF"| T
+  end
+
+  R1 --> M
+  R1 --> G
+  R2 --> U
+  R2 --> M
+
+  classDef pgS fill:#dbe8f8,stroke:#2a5ea8,color:#101d2e,stroke-width:1.5px
+  classDef neoS fill:#f7e7cd,stroke:#a8690f,color:#2e1d05,stroke-width:2px
+  class R1,R2 pgS
+  class M,U,G,T neoS
+</pre>
+    </div>
+    <div class="cap">the pipe-delimited genre string becomes 19 nodes and 22,050 edges</div>
+
+    <div class="step">
+      <span class="n">STEP 1</span>
+      <div class="body">
+        <h4>Constraints before data</h4>
+        <p>
+          Uniqueness constraints on <code>movie_id</code>, <code>user_id</code>,
+          <code>Genre.name</code> and <code>Tag.name</code>. These are what make
+          <code>MERGE</code> idempotent — without them, running the build twice doubles
+          every node.
+        </p>
+      </div>
+    </div>
+
+    <div class="step">
+      <span class="n">STEP 2</span>
+      <div class="body">
+        <h4>Movies and genres in one pass</h4>
+        <p>The genre split happens in Python; Cypher receives a real list and unwinds it into edges.</p>
+<pre><code>unwind $rows as row
+merge (m:Movie {movie_id: row.movie_id})
+  set m.title = row.title, m.year = row.year
+with m, row
+unwind row.genres as genre_name
+  merge (g:Genre {name: genre_name})
+  merge (m)-[:IN_GENRE]->(g)</code></pre>
+      </div>
+    </div>
+
+    <div class="step">
+      <span class="n">STEP 3</span>
+      <div class="body">
+        <h4>100,836 edges, batched</h4>
+        <p>
+          One statement per edge is 100,836 round trips to Aura — minutes of pure latency.
+          <code>UNWIND</code> in batches of 1,000 turns that into ~101 round trips.
+        </p>
+<pre><code>unwind $rows as row
+match (u:User  {user_id:  row.user_id})
+match (m:Movie {movie_id: row.movie_id})
+merge (u)-[r:RATED]->(m)
+  set r.stars = row.stars</code></pre>
+      </div>
+    </div>
+
+    <div class="step">
+      <span class="n">STEP 4</span>
+      <div class="body">
+        <h4>Rebuild is scoped, never global</h4>
+        <p>
+          <code>rebuild</code> deletes only nodes carrying a CineGraph-owned label, in
+          sub-transactions so detaching 100k edges never exhausts Aura Free's heap. A node
+          without one of our labels is never touched.
+        </p>
+<pre><code>match (n:Movie)                       // one pass per owned label
+call { with n detach delete n }
+in transactions of 10000 rows</code></pre>
+      </div>
+    </div>
+
+    <div class="note warn">
+      <p>
+        <strong>Aura Free is a single database, so labels share one namespace.</strong>
+        CareerPilot already owns <code>:Run</code>, so CineGraph tracks ingests as
+        <code>:CineRun</code>. Its other labels don't collide. This is a naming discipline, not
+        something the database enforces for you — get it wrong and a rebuild silently deletes
+        the other project's data.
+      </p>
+    </div>
+  </section>
+
+  <!-- ================= 4. READ PATH ================= -->
+  <section id="read">
+    <div class="head">
+      <div class="eyebrow">05 · Read path</div>
+      <h2>How data comes back out</h2>
+      <p>
+        The same English sentence hits three stores and produces three different answers, none
+        of them wrong. They are answering three different questions that only <em>sound</em>
+        identical.
+      </p>
+    </div>
+
+    <div class="sheet">
+<pre class="mermaid">
+%%{init:{'theme':'base','themeVariables':{'fontFamily':'ui-sans-serif,system-ui,sans-serif','fontSize':'15px','textColor':'#16131f','lineColor':'#4a4460','edgeLabelBackground':'#ffffff','clusterBkg':'#f2f0f8','clusterBorder':'#a89fbe','titleColor':'#16131f'},'flowchart':{'useMaxWidth':false,'htmlLabels':true,'curve':'basis','nodeSpacing':50,'rankSpacing':70}}}%%
+flowchart LR
+  Q(["Your query:<br/>&quot;lonely robot in a wasteland&quot;"])
+
+  Q --> P1["POSTGRES asks:<br/>which titles contain that text?"]
+  P1 --> PR["It returns nothing.<br/>No film is titled that."]
+
+  Q --> V1["PGVECTOR asks:<br/>which films MEAN something like this?"]
+  V1 --> V2["The query becomes a 768-dim vector,<br/>then ORDER BY embedding &lt;=&gt; query"]
+  V2 --> VR["It returns WALL-E and its neighbours,<br/>none of which contain those words."]
+
+  Q --> N1["NEO4J asks:<br/>what did this film's fans also love?"]
+  N1 --> N2{"But first —<br/>did any title match?"}
+  N2 -->|"yes"| N3["Two hops: find the fans who rated it 4.5★ or more,<br/>then find what else those same fans rated 4.5★ or more."]
+  N2 -->|"no"| N4["No entry point, so it falls back to Genre edges.<br/>A graph cannot start from a mood."]
+  N3 --> NR["It returns films ranked<br/>by how many fans they share."]
+  N4 --> NR
+
+  classDef pgS fill:#dbe8f8,stroke:#2a5ea8,color:#101d2e,stroke-width:1.5px
+  classDef vecS fill:#e5dff7,stroke:#5b47b0,color:#1a1330,stroke-width:1.5px
+  classDef neoS fill:#f7e7cd,stroke:#a8690f,color:#2e1d05,stroke-width:1.5px
+  classDef ent fill:#edeaf5,stroke:#3c3650,color:#16131f,stroke-width:1.5px
+  class P1,PR pgS
+  class V1,V2,VR vecS
+  class N1,N2,N3,N4,NR neoS
+  class Q ent
+</pre>
+    </div>
+    <div class="cap">a graph needs an entry point — it cannot start from a mood, which is exactly why agent 1 runs first</div>
+
+    <div class="grid g3">
+      <div class="card store pg">
+        <span class="chip pg">shape 1 · facts</span>
+<pre><code>select m.title,
+       avg(r.stars) avg,
+       count(*) n
+from cinegraph.movies m
+join cinegraph.ratings r
+  using (movie_id)
+where m.genres ilike '%Sci-Fi%'
+group by m.title
+having count(*) > 100
+order by avg desc
+limit 10;</code></pre>
+        <p>Aggregation over exact predicates. Nothing else can count.</p>
+      </div>
+      <div class="card store vec">
+        <span class="chip vec">shape 2 · meaning</span>
+<pre><code>select m.title,
+  1-(v.embedding &lt;=&gt; %s::vector)
+    as sim
+from cinegraph.movie_vectors v
+join cinegraph.movies m
+  using (movie_id)
+order by v.embedding &lt;=&gt; %s::vector
+limit 10;</code></pre>
+        <p>Note the <code>join</code> — same database, so facts and meaning combine freely.</p>
+      </div>
+      <div class="card store neo">
+        <span class="chip neo">shape 3 · connections</span>
+<pre><code>match p = shortestPath(
+  (a:Movie {movie_id:$a_id})
+  -[:RATED*..6]-
+  (b:Movie {movie_id:$b_id})
+)
+return [n in nodes(p) |
+  coalesce(n.title, n.user_id)],
+  length(p) as hops</code></pre>
+        <p>Variable depth. You cannot know the hop count in advance — that's the point.</p>
+      </div>
+    </div>
+
+    <div class="tw">
+      <table>
+        <thead><tr><th>Ask this</th><th>Postgres</th><th>pgvector</th><th>Neo4j</th></tr></thead>
+        <tbody>
+          <tr>
+            <td>"matrix"</td>
+            <td>The Matrix + 3 sequels</td>
+            <td>thematic neighbours</td>
+            <td>what its fans also loved</td>
+          </tr>
+          <tr>
+            <td>"dreamlike film about memory"</td>
+            <td><em>nothing</em></td>
+            <td>Memento, Eternal Sunshine</td>
+            <td>needs an entry point → genre fallback</td>
+          </tr>
+          <tr>
+            <td>"top sci-fi with 100+ ratings"</td>
+            <td>exactly right</td>
+            <td>approximately right, uncountable</td>
+            <td>possible but awkward</td>
+          </tr>
+          <tr>
+            <td>"how is Toy Story linked to Blade Runner?"</td>
+            <td>needs 6 self-joins</td>
+            <td>meaningless question</td>
+            <td>one <code>shortestPath</code></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- ================= 5. AGENTS ================= -->
+  <section id="agents">
+    <div class="head">
+      <div class="eyebrow">06 · The agent pipeline</div>
+      <h2>Three agents, three stores, one graph</h2>
+      <p>
+        A LangGraph <code>StateGraph</code> where each node deliberately touches a different
+        store. The ordering is not arbitrary: only pgvector can turn a mood into an entry point,
+        only Neo4j can expand that entry point by association, and only Postgres can count.
+      </p>
+    </div>
+
+    <div class="sheet">
+<pre class="mermaid">
+%%{init:{'theme':'base','themeVariables':{'fontFamily':'ui-sans-serif,system-ui,sans-serif','fontSize':'15px','textColor':'#16131f','actorBkg':'#e5dff7','actorBorder':'#5b47b0','actorTextColor':'#1a1330','actorLineColor':'#8a83a0','signalColor':'#3c3650','signalTextColor':'#16131f','labelBoxBkgColor':'#f7e7cd','labelBoxBorderColor':'#a8690f','labelTextColor':'#2e1d05','loopTextColor':'#16131f','noteBkgColor':'#fdf3dc','noteBorderColor':'#a8690f','noteTextColor':'#2e1d05','sequenceNumberColor':'#ffffff','altSectionBkgColor':'#f4f2f9'},'sequence':{'useMaxWidth':false,'wrap':true,'width':215,'boxMargin':14,'noteMargin':12,'messageFontSize':14,'actorFontSize':15,'noteFontSize':14}}}%%
+sequenceDiagram
+  autonumber
+  participant U as you
+  participant I as agent 1<br/>interpreter
+  participant R as agent 2<br/>recommender
+  participant C as agent 3<br/>critic
+  participant L as Gemini
+
+  U->>I: "like Inception but funnier"
+  I->>L: extract mood_text, seed_titles, hard_filters
+  L-->>I: structured plan
+  I->>I: pgvector — cosine search on mood_text
+  Note over I: writes state.seeds
+
+  alt input was gibberish, or nothing cleared the 0.62 floor
+    I-->>U: conditional edge to END — asks you to be specific
+  else seeds resolved
+    I->>R: up to 4 seed movies
+    R->>R: Neo4j — 2-hop also_liked from each seed
+    Note over R: NO model call here.<br/>Traversal is deterministic.
+    R->>C: merged candidates, ranked by shared fans
+    C->>C: Postgres — avg stars, rating count, year
+    Note over C: drops under 50 ratings,<br/>then applies the hard filters
+    C->>L: write picks citing these real numbers
+    L-->>C: one honest sentence each
+    C-->>U: ranked picks and why
+  end
+</pre>
+    </div>
+    <div class="cap">state is checkpointed to Postgres by thread_id — the same thread remembers the previous turn</div>
+
+    <div class="tw">
+      <table>
+        <thead><tr><th>Agent</th><th>Store</th><th>Calls the LLM?</th><th>Why that store</th></tr></thead>
+        <tbody>
+          <tr>
+            <td><span class="chip vec">1 · interpreter</span></td>
+            <td class="mono">pgvector</td>
+            <td>yes</td>
+            <td>Loose language has to become a concrete film before anything else can run. Only similarity search can do that.</td>
+          </tr>
+          <tr>
+            <td><span class="chip neo">2 · recommender</span></td>
+            <td class="mono">neo4j</td>
+            <td><strong>no</strong></td>
+            <td>Two-hop collaborative filtering is deterministic. Asking a model to do it would be slower, dearer and wrong.</td>
+          </tr>
+          <tr>
+            <td><span class="chip pg">3 · critic</span></td>
+            <td class="mono">postgres</td>
+            <td>yes</td>
+            <td>Candidates need real aggregates before judgement. The model writes prose over numbers it was given, and invents none.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="note">
+      <p>
+        <strong>Agents choose stores; they don't invent queries.</strong> Agent 2 makes no model
+        call at all. Once you see the pipeline drawn out, a lot of what gets called a
+        "multi-agent AI system" turns out to be ordinary database work with a model at the edges.
+      </p>
+    </div>
+  </section>
+
+  <!-- ================= 6. ENTITY RESOLUTION ================= -->
+  <section id="resolve">
+    <div class="head">
+      <div class="eyebrow">07 · Entity resolution</div>
+      <h2>Where the vector store and the graph store collaborate</h2>
+      <p>
+        The dataset has <strong>1,475 distinct tags</strong>, and <code>sci-fi</code>,
+        <code>scifi</code> and <code>science fiction</code> are three separate strings among
+        them. Imported naively that is three unrelated nodes, and graph quality dies right there
+        — not in schema design, which is the easy part.
+      </p>
+    </div>
+
+    <div class="sheet">
+<pre class="mermaid">
+%%{init:{'theme':'base','themeVariables':{'fontFamily':'ui-sans-serif,system-ui,sans-serif','fontSize':'15px','textColor':'#16131f','lineColor':'#4a4460','edgeLabelBackground':'#ffffff','clusterBkg':'#f2f0f8','clusterBorder':'#a89fbe','titleColor':'#16131f'},'flowchart':{'useMaxWidth':false,'htmlLabels':true,'curve':'basis','nodeSpacing':50,'rankSpacing':66}}}%%
+flowchart LR
+  T1["1,475 distinct tags<br/>in cinegraph.tags"]
+  T1 -->|"embed each one<br/>768 dims"| TV[("tag_vectors<br/>pgvector + HNSW")]
+  TV --> CL{"greedy cluster,<br/>most-used first"}
+  CL -->|"cosine ≥ 0.92"| CAN["the most-used spelling<br/>becomes canonical"]
+  CAN --> PUSH["write the decision<br/>into Neo4j"]
+  PUSH --> E1["Tag 'sci-fi'<br/>canonical = true"]
+  PUSH --> E2["Tag 'scifi' and<br/>Tag 'science fiction'<br/>both ALIAS_OF 'sci-fi'"]
+  E1 --> QRY["queries hop ALIAS_OF<br/>zero-or-one time,<br/>so all 3 spellings match"]
+  E2 --> QRY
+
+  classDef vecS fill:#e5dff7,stroke:#5b47b0,color:#1a1330,stroke-width:1.5px
+  classDef neoS fill:#f7e7cd,stroke:#a8690f,color:#2e1d05,stroke-width:1.5px
+  class T1,TV,CL,CAN vecS
+  class PUSH,E1,E2,QRY neoS
+</pre>
+    </div>
+    <div class="cap">pgvector decides what means the same thing · Neo4j records the decision as edges · Cypher traverses it</div>
+
+    <p>
+      The <code>*0..1</code> is what makes it work: zero hops for a tag that is already canonical,
+      one hop for a variant. Without it, a film tagged <code>scifi</code> and a film tagged
+      <code>sci-fi</code> look like they have nothing in common.
+    </p>
+
+    <div class="note">
+      <p>
+        <strong>This is the only place the two projections touch each other.</strong> Everywhere
+        else they sit side by side, independently derived from Postgres. Here, one store's output
+        becomes the other store's schema.
+      </p>
+    </div>
+  </section>
+
+  <!-- ================= 7. CONSISTENCY ================= -->
+  <section id="drift">
+    <div class="head">
+      <div class="eyebrow">08 · Consistency</div>
+      <h2>What happens when the source of truth moves</h2>
+      <p>
+        Change a title in Postgres and change nothing else. No error is raised, no warning is
+        logged. The three stores simply, quietly disagree — and that silence is the whole reason
+        this architecture insists the projections stay disposable.
+      </p>
+    </div>
+
+    <div class="sheet">
+<pre class="mermaid">
+%%{init:{'theme':'base','themeVariables':{'fontFamily':'ui-sans-serif,system-ui,sans-serif','fontSize':'15px','textColor':'#16131f','lineColor':'#4a4460','primaryColor':'#e5dff7','primaryTextColor':'#1a1330','primaryBorderColor':'#5b47b0','labelColor':'#16131f','noteBkgColor':'#fdf3dc','noteBorderColor':'#a8690f','noteTextColor':'#2e1d05','altBackground':'#f4f2f9'},'state':{'useMaxWidth':false}}}%%
+stateDiagram-v2
+  direction LR
+  [*] --> Consistent
+  Consistent --> Drifted: you UPDATE one title<br/>in cinegraph.movies
+  Drifted --> Drifted: every query still succeeds,<br/>with three different answers
+  Drifted --> Consistent: embed --rebuild,<br/>then graph rebuild
+  note right of Drifted
+    postgres — the new title
+    pgvector — the OLD title, embedded text is stale
+    neo4j — the OLD title, node property is stale
+    no error is raised anywhere
+  end note
+</pre>
+    </div>
+
+    <div class="note warn">
+      <p>
+        <strong>If a store cannot be regenerated from the source of truth, it <em>is</em> a source
+        of truth</strong> — and you own a consistency problem forever. This is the same bug living
+        in CareerPilot right now: <code>jobs.json</code> has 31 rows, <code>job_chunks</code> has 27.
+        Nothing there errors either.
+      </p>
+    </div>
+  </section>
+
+  <!-- ================= 9. MEMORY ================= -->
+  <section id="memory">
+    <div class="head">
+      <div class="eyebrow">09 · Memory &amp; the learning loop</div>
+      <h2>What changes on every query — and what never does</h2>
+      <p>
+        Serving is <strong>strictly read-only against the knowledge stores</strong>. Ask the same
+        question a thousand times and <code>movies</code>, <code>movie_vectors</code> and the
+        whole Neo4j graph are byte-identical afterwards. What grows instead is memory — and that
+        is the difference between a system that answers and a system that learns.
+      </p>
+    </div>
+
+    <div class="sheet">
+<pre class="mermaid">
+%%{init:{'theme':'base','themeVariables':{'fontFamily':'ui-sans-serif,system-ui,sans-serif','fontSize':'15px','textColor':'#16131f','lineColor':'#4a4460','edgeLabelBackground':'#ffffff','clusterBkg':'#f2f0f8','clusterBorder':'#a89fbe','titleColor':'#16131f'},'flowchart':{'useMaxWidth':false,'htmlLabels':true,'curve':'basis','nodeSpacing':48,'rankSpacing':62}}}%%
+flowchart LR
+  Q(["one user query"])
+  CMD(["cinegraph load · embed · graph build"])
+  FB(["cinegraph feedback"])
+
+  subgraph FROZEN["KNOWLEDGE — never written by a query"]
+    direction TB
+    K1[("movies · ratings · tags<br/>9,742 · 100,836 · 3,683")]
+    K2[("movie_vectors<br/>9,742 embeddings")]
+    K3[("Neo4j graph<br/>10,371 nodes · 122,886 edges")]
+  end
+
+  subgraph GROWS["MEMORY — written on every query"]
+    direction TB
+    M1[("checkpoints<br/>the transcript")]
+    M2[("user_memory<br/>semantic facts")]
+    M3[("episodes + seeds + candidates<br/>what actually happened")]
+  end
+
+  subgraph LATER["OUTCOMES — written only when you say so"]
+    direction TB
+    F1[("episode_feedback<br/>liked · disliked · watched · skipped")]
+  end
+
+  Q -->|"READ only"| FROZEN
+  Q -->|"WRITE"| GROWS
+  CMD -->|"WRITE — the only path that changes knowledge"| FROZEN
+  FB -->|"WRITE"| LATER
+  GROWS -.->|"more context next turn"| Q
+  LATER -.->|"signal to learn from"| GROWS
+
+  classDef froz fill:#dbe8f8,stroke:#2a5ea8,color:#101d2e,stroke-width:1.5px
+  classDef grow fill:#e5dff7,stroke:#5b47b0,color:#1a1330,stroke-width:1.5px
+  classDef out fill:#e6f0e9,stroke:#2c6e49,color:#0f2418,stroke-width:1.5px
+  classDef ent fill:#edeaf5,stroke:#3c3650,color:#16131f,stroke-width:1.5px
+  class K1,K2,K3 froz
+  class M1,M2,M3 grow
+  class F1 out
+  class Q,CMD,FB ent
+</pre>
+    </div>
+    <div class="cap">the left box changes only when you run a build command · the right box changes every single turn</div>
+
+    <div class="tw">
+      <table>
+        <thead><tr><th>Store</th><th>On a query</th><th>What it holds</th></tr></thead>
+        <tbody>
+          <tr><td class="mono">movies · ratings · tags</td><td><span class="rw r">READ</span></td><td>the domain — shared by every user</td></tr>
+          <tr><td class="mono">movie_vectors</td><td><span class="rw r">READ</span></td><td>meaning — one embedding per film</td></tr>
+          <tr><td class="mono">Neo4j graph</td><td><span class="rw r">READ</span></td><td>connections — who rated what</td></tr>
+          <tr><td class="mono">checkpoints</td><td><span class="rw w">WRITE</span></td><td>raw state per super-step, 5 rows a run</td></tr>
+          <tr><td class="mono">user_memory</td><td><span class="rw w">WRITE</span></td><td>semantic — durable facts about one person</td></tr>
+          <tr><td class="mono">episodes + children</td><td><span class="rw w">WRITE</span></td><td>episodic — the run, its seeds, all 40 candidates, the picks</td></tr>
+          <tr><td class="mono">episode_feedback</td><td>—</td><td>only on <code>cinegraph feedback</code></td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>Why the split is the point</h3>
+    <p>
+      Neo4j is a <em>projection</em> of Postgres, and that is only true while nothing writes a
+      fact into it that Postgres does not already hold. Write a user preference straight into the
+      graph and it stops being a projection and becomes a second source of truth — then
+      <code>graph rebuild</code> deletes it with no error, which is §08's lesson one level deeper.
+      So everything learned goes to memory, and the graph stays disposable.
+    </p>
+
+    <h3>How context compounds turn over turn</h3>
+
+    <div class="sheet">
+<pre class="mermaid">
+%%{init:{'theme':'base','themeVariables':{'fontFamily':'ui-sans-serif,system-ui,sans-serif','fontSize':'15px','textColor':'#16131f','lineColor':'#4a4460','edgeLabelBackground':'#ffffff','clusterBkg':'#f2f0f8','clusterBorder':'#a89fbe','titleColor':'#16131f'},'flowchart':{'useMaxWidth':false,'htmlLabels':true,'curve':'basis','nodeSpacing':46,'rankSpacing':52}}}%%
+flowchart TB
+  T1["TURN 1 — nothing is known yet<br/>'I love mind-bending sci-fi but I hate horror'<br/>context = system prompt + your words"]
+  W1[/"writes · 1 episode · 3 semantic facts"/]
+  T2["TURN 2 — 3 facts recalled<br/>'make them funnier'<br/>'them' is resolvable · Horror excluded unprompted"]
+  W2[/"writes · 1 episode · a fact is REVISED, not appended"/]
+  T3["TURN 3 — refined facts + 2 episodes on file<br/>'something short for tonight'<br/>mood already carries 'lighthearted'"]
+  FB{"you record an outcome"}
+  W3[/"writes · liked / disliked rows against episode #N"/]
+  CONS["CONSOLIDATION — not built yet<br/>read N episodes, especially the rejections,<br/>distil into new semantic facts"]
+
+  T1 --> W1 --> T2 --> W2 --> T3 --> FB --> W3 --> CONS
+  CONS -.->|"better recall next turn"| T3
+
+  classDef turn fill:#dbe8f8,stroke:#2a5ea8,color:#101d2e,stroke-width:1.5px
+  classDef write fill:#e5dff7,stroke:#5b47b0,color:#1a1330,stroke-width:1.5px
+  classDef out fill:#e6f0e9,stroke:#2c6e49,color:#0f2418,stroke-width:1.5px
+  classDef todo fill:#f7e7cd,stroke:#a8690f,color:#2e1d05,stroke-width:1.5px,stroke-dasharray:5 4
+  class T1,T2,T3 turn
+  class W1,W2,W3 write
+  class FB out
+  class CONS todo
+</pre>
+    </div>
+    <div class="cap">the knowledge stores are identical at every step — only the context around them grows</div>
+
+    <h3>Episodic memory — the ledger</h3>
+    <p>
+      Semantic memory holds conclusions; <strong>episodic memory holds the events those
+      conclusions came from</strong>. Four append-only tables record each run:
+      <code>episodes</code> (query, mood, filters, recalled facts, and the config that produced
+      them), <code>episode_seeds</code>, <code>episode_candidates</code> — all 40, each flagged
+      <em>survived</em> and <em>presented</em> — and <code>episode_feedback</code>.
+    </p>
+
+<pre><code>episode #1  thread=dave  model=gemini-2.5-flash floor=0.62 min_ratings=50
+  query    'clever heist films with a twist'
+  seeds    0.717 Usual Suspects · 0.696 Spanish Prisoner · 0.691 Lucky Number Slevin
+  presented (5 of 40)   Shawshank 4.43★/317 · Fight Club 4.27★/218 · …
+  dropped by the floor/filters (22)   Empire Strikes Back, Forrest Gump, …</code></pre>
+
+    <p>
+      That <em>dropped</em> line is what the system could never show before: the 22 films it
+      considered and rejected. Those rejections, plus the <code>disliked</code> rows, are a far
+      stronger learning signal than any chat transcript — <em>"offered Shawshank three times,
+      rejected twice"</em> is a fact worth keeping.
+    </p>
+
+    <div class="note">
+      <p>
+        <strong>Provenance is why the ledger is worth having.</strong> Every episode stamps
+        <code>model_id</code>, <code>embed_model</code>, <code>seed_floor</code> and
+        <code>min_ratings</code>. Change the floor from 0.62 to 0.70 and you can compare outcomes
+        either side of the change instead of guessing — you can tell a bad recommendation from a
+        different configuration.
+      </p>
+    </div>
+
+    <div class="note warn">
+      <p>
+        <strong>Append-only, by construction.</strong> There is no <code>UPDATE</code> or
+        <code>DELETE</code> against any episode table anywhere in the codebase, and a test
+        enforces it. A ledger you can edit is a cache. Feedback arrives as new rows, never as a
+        mutation of the run it refers to.
+      </p>
+    </div>
+
+    <div class="sheet">
+<pre class="mermaid">
+%%{init:{'theme':'base','themeVariables':{'fontFamily':'ui-sans-serif,system-ui,sans-serif','fontSize':'15px','textColor':'#16131f','lineColor':'#4a4460','edgeLabelBackground':'#ffffff','clusterBkg':'#f2f0f8','clusterBorder':'#a89fbe','titleColor':'#16131f'},'flowchart':{'useMaxWidth':false,'htmlLabels':true,'curve':'basis','nodeSpacing':50,'rankSpacing':62}}}%%
+flowchart TB
+  Q(["your query"])
+  Q --> REC["RECALL · Mem0.search by thread_id<br/>returns durable facts about this person"]
+  REC --> I["agent 1 · interpreter<br/>facts injected as a second system message"]
+  I --> R["agent 2 · recommender"]
+  R --> C["agent 3 · critic<br/>facts included so the rationale can cite them"]
+  C --> OUT(["answer"])
+  OUT --> ADD["EXTRACT · Mem0.add on the exchange"]
+  ADD --> DEC{"per candidate fact,<br/>against the most similar existing ones"}
+  DEC -->|"new"| A1["ADD"]
+  DEC -->|"refines one we hold"| A2["UPDATE"]
+  DEC -->|"contradicted"| A3["DELETE"]
+  DEC -->|"already known"| A4["NOOP"]
+  A1 --> STORE[("cinegraph.user_memory<br/>pgvector, same Supabase")]
+  A2 --> STORE
+  A3 --> STORE
+  STORE -.->|"next turn"| REC
+
+  classDef vecS fill:#e5dff7,stroke:#5b47b0,color:#1a1330,stroke-width:1.5px
+  classDef agS fill:#dbe8f8,stroke:#2a5ea8,color:#101d2e,stroke-width:1.5px
+  classDef entS fill:#edeaf5,stroke:#3c3650,color:#16131f,stroke-width:1.5px
+  classDef okS fill:#e6f0e9,stroke:#2c6e49,color:#0f2418,stroke-width:1.5px
+  class REC,ADD,DEC,STORE vecS
+  class I,R,C agS
+  class Q,OUT entS
+  class A1,A2,A3,A4 okS
+</pre>
+    </div>
+    <div class="cap">two touch points only — recall before interpretation, extract after the answer</div>
+
+    <h3>The proof</h3>
+    <div class="tw">
+      <table>
+        <thead><tr><th>Turn</th><th>What was typed</th><th>What happened</th></tr></thead>
+        <tbody>
+          <tr><td class="step">1</td><td>"I love mind-bending sci-fi but I hate horror"</td><td>3 facts extracted and stored</td></tr>
+          <tr><td class="step">2</td><td>"make them funnier"</td><td><strong><code>exclude_genres: ['Horror']</code></strong> — never mentioned this turn. Returned Monty Python, Big Lebowski, Princess Bride.</td></tr>
+          <tr><td class="step">3</td><td>"something short for tonight"</td><td>recalled 3 facts; mood became <em>"Lighthearted films that are quick…"</em></td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="note good">
+      <p>
+        <strong>It revised rather than appended.</strong> After turn 2, Mem0 did not add a second
+        preference — it rewrote the existing one to <em>"prefers funnier and lighthearted films,
+        as opposed to dark humor or black comedy,"</em> having learned that from the critic's own
+        admission that Pulp Fiction and Fargo were weak fits. Appending contradictions is easy;
+        reconciling them is the part worth a library.
+      </p>
+    </div>
+
+    <h3>No fourth database</h3>
+    <p>
+      Mem0 is pointed at the stores that already exist: <strong>pgvector</strong> in the same
+      Supabase Postgres, <strong>Gemini</strong> for both the extractor and the embedder. Its
+      table is <code>cinegraph.user_memory</code>, beside <code>movie_vectors</code> but never
+      mixed with it — memories are facts about a person, films are the domain.
+    </p>
+
+    <h3>Four things that went wrong</h3>
+    <div class="grid g2">
+      <div class="card">
+        <span class="chip warn">library gap</span>
+        <h4>There is no graph memory</h4>
+        <p>
+          <code>mem0.graphs</code> does not exist in 2.0.17 and there is no <code>graph</code>
+          extra. The Mem0g relational layer described in their writing is not in the open-source
+          package — this is vector plus LLM extraction only. Taste modelled as graph structure
+          would still have to live in our own Neo4j.
+        </p>
+      </div>
+      <div class="card">
+        <span class="chip warn">isolation break</span>
+        <h4>It put a table in <code>public</code></h4>
+        <p>
+          Mem0 interpolates <code>collection_name</code> straight into DDL, so
+          <code>"cinegraph.user_memory"</code> created a table <em>literally named that</em>,
+          quoted, inside <code>public</code> — beside careerpilot's. The schema has to come from
+          <code>search_path</code> on the connection, with a bare identifier as the name.
+        </p>
+      </div>
+      <div class="card">
+        <span class="chip warn">silent defeat</span>
+        <h4><code>sslmode</code> quietly breaks <code>search_path</code></h4>
+        <p>
+          Mem0's <code>_with_sslmode()</code> re-encodes the query string with
+          <code>urlencode()</code>, turning the <code>%20</code> in our options value into
+          <code>+</code>. libpq percent-decodes URI queries but does not read <code>+</code> as a
+          space, so the option becomes malformed and is ignored — and the table lands in
+          <code>public</code> again with no error. We do not pass <code>sslmode</code>;
+          <code>DATABASE_URL</code> already carries it.
+        </p>
+      </div>
+      <div class="card">
+        <span class="chip warn">privacy</span>
+        <h4>It phones home by default</h4>
+        <p>
+          PostHog analytics fire on every call unless disabled. <code>MEM0_TELEMETRY=false</code>
+          is set before the package is imported anywhere.
+        </p>
+      </div>
+    </div>
+
+    <h3>Two safety properties</h3>
+    <div class="grid g2">
+      <div class="card store vec">
+        <span class="chip good">degrades</span>
+        <h4>Memory never breaks a query</h4>
+        <p>
+          Both calls swallow exceptions. A dead memory store falls back to exactly the behaviour
+          the pipeline had before memory existed. There is a test asserting both functions
+          degrade rather than raise.
+        </p>
+      </div>
+      <div class="card store vec">
+        <span class="chip good">isolated</span>
+        <h4>Evaluation cannot be contaminated</h4>
+        <p>
+          <code>run_once</code> passes <code>use_memory=False</code>, so an eval case depends only
+          on its own input. Without that, whatever a previous session happened to teach the system
+          would silently move the scores in §12.
+        </p>
+      </div>
+    </div>
+
+<pre><code>cinegraph memory show --thread alice     # what is remembered
+cinegraph memory forget --thread alice   # clear it
+MEMORY_ENABLED=false                     # run exactly as before</code></pre>
+
+    <div class="note">
+      <p>
+        <strong>The cost.</strong> Memory adds two model calls per turn — one to extract, one to
+        reconcile — on top of the three in §02. That is a real addition to the serve-time hot
+        spots, and <code>remember()</code> is the obvious candidate to move off the response path
+        into a background task.
+      </p>
+    </div>
+  </section>
+
+  <!-- ================= 10. CODE MAP ================= -->
+  <section id="code">
+    <div class="head">
+      <div class="eyebrow">10 · Code map</div>
+      <h2>Where each idea lives</h2>
+    </div>
+
+    <div class="tw">
+      <table>
+        <thead><tr><th>Module</th><th>Store</th><th>Responsibility</th></tr></thead>
+        <tbody>
+          <tr><td class="mono">config.py</td><td>—</td><td><code>.env</code> → typed settings, <code>override=True</code> so a stale shell variable can't repoint the project</td></tr>
+          <tr><td class="mono">db.py</td><td><span class="chip pg">postgres</span></td><td>Connections, DDL, <code>ingest_runs</code>, and the fussy checkpointer connection</td></tr>
+          <tr><td class="mono">load.py</td><td><span class="chip pg">postgres</span></td><td>CSVs → source of truth. The only module that reads a CSV</td></tr>
+          <tr><td class="mono">embed.py</td><td><span class="chip vec">pgvector</span></td><td>Content string, Gemini batching, unit normalisation, idempotent upsert</td></tr>
+          <tr><td class="mono">graph.py</td><td><span class="chip neo">neo4j</span></td><td>Projection build, scoped rebuild, and the three traversal queries</td></tr>
+          <tr><td class="mono">compare.py</td><td>all three</td><td>One query fanned out three ways, with <code>--explain</code> to print what actually ran</td></tr>
+          <tr><td class="mono">drift.py</td><td>all three</td><td><code>break</code> / <code>show</code> / <code>heal</code> / <code>revert</code> — the consistency demo</td></tr>
+          <tr><td class="mono">agents.py</td><td>all three</td><td>The LangGraph pipeline and its Postgres checkpointer</td></tr>
+          <tr><td class="mono">resolve.py</td><td><span class="chip vec">pgvector</span> <span class="chip neo">neo4j</span></td><td>Tag clustering and <code>ALIAS_OF</code> edges</td></tr>
+          <tr><td class="mono">ontology.py</td><td><span class="chip neo">neo4j</span></td><td>The one declaration of node and edge types — constraints, delete scope and reporting all derive from it</td></tr>
+          <tr><td class="mono">memory.py</td><td><span class="chip vec">pgvector</span></td><td>Semantic memory via Mem0 — recall before interpreting, extract after answering</td></tr>
+          <tr><td class="mono">episodes.py</td><td><span class="chip pg">postgres</span></td><td>Episodic memory — append-only ledger of every run, plus the feedback verb</td></tr>
+          <tr><td class="mono">evals.py</td><td>all three</td><td>9 cases × 7 evaluators, locally or as a LangSmith experiment</td></tr>
+          <tr><td class="mono">ui.py</td><td>—</td><td>Shared console; sets UTF-8 so <code>4.19★</code> can't crash a Windows terminal</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- ================= 9. VERIFIED ================= -->
+  <section id="verified">
+    <div class="head">
+      <div class="eyebrow">11 · Verified</div>
+      <h2>Measured against live infrastructure</h2>
+      <p>Numbers below are observed, not expected — read against Supabase Postgres and Neo4j Aura.</p>
+    </div>
+
+    <div class="tw">
+      <table>
+        <thead><tr><th>Check</th><th>Observed</th><th>Status</th></tr></thead>
+        <tbody>
+          <tr><td>movies loaded</td><td class="num">9,742</td><td><span class="chip good">exact</span></td></tr>
+          <tr><td>ratings loaded</td><td class="num">100,836</td><td><span class="chip good">exact</span></td></tr>
+          <tr><td>tags loaded</td><td class="num">3,683</td><td><span class="chip good">exact</span></td></tr>
+          <tr><td>rows dropped by FK filtering</td><td class="num">0</td><td><span class="chip good">clean</span></td></tr>
+          <tr><td>:Movie / :User / :Genre nodes</td><td class="num">9,742 / 610 / 19</td><td><span class="chip good">as modelled</span></td></tr>
+          <tr><td>:RATED / :IN_GENRE edges</td><td class="num">100,836 / 22,050</td><td><span class="chip good">complete</span></td></tr>
+          <tr><td><code>connection "Toy Story" "Blade Runner"</code></td><td class="num">2 hops, via user 17</td><td><span class="chip good">path found</span></td></tr>
+          <tr><td><code>also-liked "Toy Story"</code></td><td>Shawshank, 28 shared fans</td><td><span class="chip good">plausible</span></td></tr>
+          <tr><td><code>bridge-users</code></td><td class="num">19 genres — the maximum</td><td><span class="chip good">expected</span></td></tr>
+          <tr><td>graph build run twice</td><td class="num">identical counts</td><td><span class="chip good">idempotent</span></td></tr>
+          <tr><td>embedding dimensionality</td><td class="num">768</td><td><span class="chip good">under the HNSW 2,000 cap</span></td></tr>
+          <tr><td>raw vector norm from Gemini</td><td class="num">0.5869</td><td><span class="chip warn">normalised to 1.0</span></td></tr>
+          <tr><td><code>compare "matrix"</code></td><td>The Matrix + 3 sequels</td><td><span class="chip good">expected</span></td></tr>
+          <tr><td><code>compare "dreamlike"</code> on Postgres</td><td><em>nothing</em></td><td><span class="chip good">the point</span></td></tr>
+          <tr><td>movie_vectors built</td><td class="num">9,742</td><td><span class="chip good">full coverage</span></td></tr>
+          <tr><td><code>"dreamlike film about memory"</code> on pgvector</td><td>Eternal Sunshine 0.712, Memento 0.698, Paprika, Donnie Darko</td><td><span class="chip good">none contain those words</span></td></tr>
+          <tr><td>agent pipeline order</td><td>pgvector → neo4j → postgres</td><td><span class="chip good">as designed</span></td></tr>
+          <tr><td>agent 2 model calls</td><td class="num">0</td><td><span class="chip good">pure traversal</span></td></tr>
+          <tr><td>same <code>thread_id</code> twice</td><td>"nothing before 2000" honoured</td><td><span class="chip good">checkpoint recall</span></td></tr>
+          <tr><td>nonsense query</td><td>conditional edge → END</td><td><span class="chip good">no garbage returned</span></td></tr>
+          <tr><td>multi-turn memory</td><td>turn 2 applied <code>exclude_genres:[Horror]</code> unprompted</td><td><span class="chip good">recall works</span></td></tr>
+          <tr><td>Mem0 memory table</td><td class="num">cinegraph.user_memory</td><td><span class="chip good">isolated, not public</span></td></tr>
+          <tr><td>episodic ledger</td><td>episode #1 · 4 seeds · 40 candidates · 22 dropped</td><td><span class="chip good">recording</span></td></tr>
+          <tr><td>offline test suite</td><td class="num">41 passed</td><td><span class="chip good">green</span></td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="grid g2">
+      <div class="card">
+        <span class="chip warn">fixed during bring-up</span>
+        <h4>The Aura database isn't called <code>neo4j</code></h4>
+        <p>
+          Authentication succeeded and <code>verify_connectivity()</code> passed, so the failure
+          surfaced only at routing: <code>DatabaseNotFound</code>. This instance's database is
+          named after the instance ID. <code>SHOW DATABASES</code> against <code>system</code> is
+          the fastest way to see it.
+        </p>
+      </div>
+      <div class="card">
+        <span class="chip warn">fixed during bring-up</span>
+        <h4>Cosine search never returns nothing</h4>
+        <p>
+          A nearest-neighbour query always has a nearest neighbour, so
+          <code>"asdfgh qwerty"</code> still produced confident recommendations — the
+          conditional edge never fired. Measured top-1 similarity separates nonsense
+          (~0.60) from real requests (~0.64+), but too thinly to trust alone, so the model
+          now answers <code>is_film_request</code> directly and the threshold is only a backstop.
+        </p>
+      </div>
+      <div class="card">
+        <span class="chip warn">fixed during bring-up</span>
+        <h4><code>gemini-2.0-flash</code> has been retired</h4>
+        <p>
+          It is still returned by the <code>ListModels</code> endpoint but 404s on use.
+          Switched to <code>gemini-2.5-flash</code>, verified for both plain and structured
+          output. Newer models also return <code>.content</code> as a list of blocks rather
+          than a string, which prints as a list repr instead of crashing — so replies are
+          flattened before use.
+        </p>
+      </div>
+      <div class="card">
+        <span class="chip warn">fixed during bring-up</span>
+        <h4>A working query that looked like a crash</h4>
+        <p>
+          Ratings print as <code>4.19★</code>. On a stock Windows console that's cp1252, and rich
+          raised <code>UnicodeEncodeError</code> mid-table rather than degrading — so correct
+          results read as a stack trace. The console is now set to UTF-8 with
+          <code>errors="replace"</code> as a floor.
+        </p>
+      </div>
+    </div>
+
+    <div class="note">
+      <p>
+        <strong>Two corrections to the original plan.</strong> Its milestone-5 snippet uses
+        <code>movie_id = 27205</code> — Inception's id in the <em>full</em> MovieLens/TMDB; in
+        <code>ml-latest-small</code> it is <code>79132</code>, so the code resolves by title
+        instead. And <code>shortestPath</code> seeded by a title <code>contains</code> match would
+        have built a 9,742² cartesian product, so both endpoints resolve to <code>movie_id</code>
+        first and hit the uniqueness index.
+      </p>
+    </div>
+  </section>
+
+  <!-- ================= 11. EVALUATION ================= -->
+  <section id="evaluation">
+    <div class="head">
+      <div class="eyebrow">12 · Evaluation</div>
+      <h2>How the LangSmith eval works</h2>
+      <p>
+        Most LLM evaluation collapses into "ask a model whether the answer was good" — slow,
+        costly and vague. This pipeline can do better, because almost everything worth asserting
+        about it is <strong>mechanically checkable</strong>. Six of the seven evaluators need no
+        judge at all.
+      </p>
+    </div>
+
+    <div class="sheet">
+<pre class="mermaid">
+%%{init:{'theme':'base','themeVariables':{'fontFamily':'ui-sans-serif,system-ui,sans-serif','fontSize':'15px','textColor':'#16131f','lineColor':'#4a4460','edgeLabelBackground':'#ffffff','clusterBkg':'#f2f0f8','clusterBorder':'#a89fbe','titleColor':'#16131f'},'flowchart':{'useMaxWidth':false,'htmlLabels':true,'curve':'basis','nodeSpacing':46,'rankSpacing':60}}}%%
+flowchart TB
+  subgraph D["1 · THE DATASET — evals.py CASES"]
+    direction TB
+    C1["9 cases across 4 kinds:<br/>semantic · named · filter · gate<br/>each carries what must be TRUE of the run"]
+  end
+
+  subgraph RUN["2 · RUN EACH CASE"]
+    direction TB
+    T["run_once(query)<br/>no checkpointer, so cases cannot leak into each other"]
+    ST["the run state is the evidence:<br/>seeds · scored · trace · final"]
+    T --> ST
+  end
+
+  subgraph EV["3 · SEVEN EVALUATORS — six need no model"]
+    direction TB
+    E1["gate — gibberish must reach give_up"]
+    E2["seed_relevance — a film from the relevance set surfaced"]
+    E3["store_order — pgvector, then Neo4j, then Postgres"]
+    E4["recommender_no_llm — zero model calls during traversal"]
+    E5["no_invented_numbers — every figure traces back to a row"]
+    E6["hard_filter — a stated year actually holds"]
+    E7["min_ratings_floor — nothing under 50 ratings survived"]
+  end
+
+  OUT["pass/fail table + non-zero exit code<br/>drops straight into CI"]
+  LS["LangSmith experiment<br/>scores, traces, token cost, run-to-run diffs"]
+
+  D --> RUN --> EV
+  EV --> OUT
+  EV -.->|"eval langsmith"| LS
+
+  classDef ds fill:#edeaf5,stroke:#3c3650,color:#16131f,stroke-width:1.5px
+  classDef run fill:#dbe8f8,stroke:#2a5ea8,color:#101d2e,stroke-width:1.5px
+  classDef ev fill:#e6f0e9,stroke:#2c6e49,color:#0f2418,stroke-width:1.5px
+  classDef ls fill:#f7e7cd,stroke:#a8690f,color:#2e1d05,stroke-width:1.5px
+  class C1 ds
+  class T,ST run
+  class E1,E2,E3,E4,E5,E6,E7 ev
+  class OUT ds
+  class LS ls
+</pre>
+    </div>
+    <div class="cap">the run's own state is the ground truth — that is what removes the judge</div>
+
+    <div class="grid g2">
+      <div class="card">
+        <span class="chip good">the key trick</span>
+        <h4>Checking honesty without a judge</h4>
+        <p>
+          The critic's prompt says <em>"never invent a number"</em>. To hold it to that you need
+          to know exactly what it was told — so the critic now keeps
+          <code>state["scored"]</code>, the precise rows it handed the model.
+        </p>
+<pre><code>answer  "Fight Club (1999) — 4.27★ from 218 ratings."
+              ↓ regex
+stars   {4.27}      counts {218}
+              ↓ must be a subset of
+scored  [{title: 'Fight Club', avg_stars: 4.27,
+          n_ratings: 218, ...}, ...]</code></pre>
+        <p>Exact, free, and it fails loudly the moment a figure is fabricated.</p>
+      </div>
+      <div class="card">
+        <span class="chip vec">cost guard</span>
+        <h4>Asserting what should <em>not</em> happen</h4>
+        <p>
+          Agent 2 is pure traversal. <code>recommender_no_llm</code> reads the trace between the
+          first and last <code>[neo4j]</code> line and fails if a <code>[llm]</code> line appears
+          between them.
+        </p>
+        <p>
+          That turns "agent 2 makes no model call" from a design intention into something a build
+          can enforce. If someone later reaches for a model inside the traversal, CI says so
+          before the bill does.
+        </p>
+      </div>
+    </div>
+
+    <h3>Running it</h3>
+    <div class="tw">
+      <table>
+        <thead><tr><th>Command</th><th>Needs an account?</th><th>What it does</th></tr></thead>
+        <tbody>
+          <tr><td class="mono">cinegraph eval local</td><td>no</td><td>Runs all 9 cases against the live stores, prints a pass/fail grid, exits non-zero on failure</td></tr>
+          <tr><td class="mono">cinegraph eval local --kind gate</td><td>no</td><td>One category only — useful while iterating on a single behaviour</td></tr>
+          <tr><td class="mono">cinegraph eval sync</td><td>yes</td><td>Creates or refreshes the <code>cinegraph-agents</code> dataset in LangSmith</td></tr>
+          <tr><td class="mono">cinegraph eval langsmith</td><td>yes</td><td>Runs the same evaluators as a tracked experiment, so runs can be compared over time</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>Tracing is config, not code</h3>
+    <p>
+      LangChain and LangGraph instrument themselves. Three variables in <code>.env</code> and
+      every run becomes a trace — the three nodes, both model calls with token counts and
+      latency, and which branch the conditional edge took.
+    </p>
+<pre><code>LANGSMITH_TRACING=true
+LANGSMITH_API_KEY=lsv2_pt_...
+LANGSMITH_PROJECT=cinegraph</code></pre>
+    <p>
+      <code>cinegraph status</code> reports whether it is actually on. This is where the
+      serve-time cost from §02 — <code>R1</code>, <code>R2b</code> and <code>R6</code> — becomes
+      visible as real milliseconds and real tokens.
+    </p>
+
+    <div class="note">
+      <p>
+        <strong>What the suite caught on its first run.</strong>
+        <code>"lonely robot in a wasteland"</code> returned Blade Runner 2049, A.I., Moon and
+        Blade Runner — but not WALL-E, even though <code>compare</code> on the same string ranks
+        WALL-E at 0.638. The cause: agent 1 rewrites the query into <code>mood_text</code> before
+        searching, so the pipeline retrieves against the rewrite, not against your words. The
+        <em>test</em> was wrong — scoring retrieval against one gold title measures the fixture,
+        not the retriever — so it became a relevance set. But the behaviour is a real design
+        question, and the suite now measures any change to it.
+      </p>
+    </div>
+
+    <div class="note good">
+      <p>
+        <strong>Current result: 9 of 9 cases pass, 63 assertions (and 35 offline tests), against live Supabase and
+        Aura.</strong> One thing deliberately left unbuilt is an LLM-as-judge evaluator for
+        subjective answer quality — the seven above are deterministic and free, and a judge only
+        earns its cost once you need to score taste rather than truth.
+      </p>
+    </div>
+  </section>
+
+  <hr class="rule">
+  <footer>
+    MovieLens ml-latest-small (CC) · LangGraph · Supabase Postgres + pgvector ·
+    Neo4j Aura · gemini-embedding-001@768
+  </footer>
+</div>

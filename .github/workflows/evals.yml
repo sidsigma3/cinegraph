@@ -1,0 +1,60 @@
+# The gate that matters most for an AI system: did recommendation quality drop?
+#
+# This is deliberately NOT in ci.yml. `cinegraph eval local` needs a loaded
+# Postgres + pgvector, a populated Neo4j, and real model calls — spinning that
+# up from scratch on every PR would be slow and expensive. Instead it runs
+# against a persistent staging stack:
+#
+#   * nightly, so regressions surface within a day
+#   * on demand, from the Actions tab
+#   * on a PR that carries the `run-evals` label, for changes to agents.py,
+#     resolve.py, or the prompts
+#
+# Required secrets: GOOGLE_API_KEY, STAGING_DATABASE_URL,
+#                   STAGING_NEO4J_URI, STAGING_NEO4J_USER, STAGING_NEO4J_PASSWORD
+
+name: Evals
+
+on:
+  schedule:
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+  pull_request:
+    types: [labeled, synchronize]
+
+jobs:
+  evals:
+    runs-on: ubuntu-latest
+    if: >-
+      github.event_name != 'pull_request' ||
+      contains(github.event.pull_request.labels.*.name, 'run-evals')
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - run: uv sync --dev
+
+      - name: Run the eval suite
+        env:
+          GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
+          DATABASE_URL: ${{ secrets.STAGING_DATABASE_URL }}
+          NEO4J_URI: ${{ secrets.STAGING_NEO4J_URI }}
+          NEO4J_USER: ${{ secrets.STAGING_NEO4J_USER }}
+          NEO4J_PASSWORD: ${{ secrets.STAGING_NEO4J_PASSWORD }}
+          MEMORY_ENABLED: "false"     # eval the pipeline, not accumulated memory
+          TRACING_ENABLED: "false"
+        # `eval local` exits non-zero when a case fails; the gate below decides
+        # whether that is a regression, so don't let the run itself stop us.
+        run: uv run cinegraph eval local --json evals.json || true
+
+      - name: Gate on regression
+        run: |
+          uv run python scripts/eval_gate.py evals.json \
+            --baseline evals-baseline.json --max-drop 0.05
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: evals
+          path: evals.json

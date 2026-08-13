@@ -1,0 +1,54 @@
+[project]
+name = "cinegraph"
+version = "0.1.0"
+description = "One dataset, three stores, three agents — Postgres vs pgvector vs Neo4j"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "psycopg[binary]>=3.1",
+    "python-dotenv>=1.0",
+    "neo4j>=5.20",
+    "rich>=13.7",
+    "langchain-google-genai>=2.0",
+    "langchain-core>=0.3",
+    "langgraph>=0.2.50",
+    "langgraph-checkpoint-postgres>=2.0",
+    "mem0ai>=2.0.17",
+    "langfuse>=4.14.3",
+    "langchain>=1.3.14",
+    "mcp[cli]>=2.0.0",
+]
+
+[project.scripts]
+cinegraph = "cinegraph.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/cinegraph"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+# Declare the rule set explicitly. Without this you inherit ruff's defaults,
+# which change between releases — so a green CI can turn red on a day nobody
+# touched the code. Widen this deliberately, never by accident.
+[tool.ruff.lint]
+select = [
+    "E",   # pycodestyle errors
+    "F",   # pyflakes
+    "W",   # pycodestyle warnings
+    "I",   # import sorting
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.1.1",
+    # Pinned exactly, for the same reason the rule set is explicit: a floating
+    # linter version means CI results depend on the day you ran it.
+    "ruff==0.16.2",
+    "pre-commit>=4.0",
+]

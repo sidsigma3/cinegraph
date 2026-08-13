@@ -1,0 +1,86 @@
+# Runs on every pull request. This file REPORTS pass/fail; it does not block
+# anything on its own. Blocking comes from a repo setting:
+#   Settings -> Branches -> Add branch protection rule for `main`
+#     [x] Require status checks to pass  ->  select "static"
+# Add "agent-review" to that list only after it has run advisory for a while.
+
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # ---------------------------------------------------------------- layer 2
+  # Deterministic gates. Same input, same result, every time — so these are
+  # hard blockers with no override.
+  static:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - run: uv sync --dev
+      - name: Lint
+        run: uv run ruff check src tests scripts
+      - name: Format
+        # Scoped to scripts/ on purpose. `ruff format` disagrees with the
+        # hand-aligned continuation style used across src/, and reformatting
+        # 16 files to satisfy a linter is a decision to make deliberately in
+        # its own commit — not a side effect of turning CI on.
+        run: uv run ruff format --check scripts
+      - name: Tests
+        run: uv run pytest -q
+
+  # ---------------------------------------------------------------- layer 3
+  # Probabilistic gate. Runs only after `static` is green, so a PR with failing
+  # tests never costs a single token.
+  agent-review:
+    runs-on: ubuntu-latest
+    needs: static
+    # Pull requests from forks do not receive repository secrets, so the review
+    # would fail on a missing GOOGLE_API_KEY. Skipping is the honest option.
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.fork == false
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0          # need history to diff against the base branch
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - run: uv sync --dev
+
+      - name: Build the diff
+        run: |
+          git fetch --no-tags origin "${{ github.base_ref }}"
+          git diff --unified=3 \
+            "origin/${{ github.base_ref }}...HEAD" -- '*.py' > pr.diff
+          echo "diff size: $(wc -c < pr.diff) bytes"
+
+      - name: Review
+        env:
+          GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
+          REVIEW_MODEL: gemini-2.0-flash
+        run: uv run python scripts/agent_review.py --diff pr.diff --out review.json
+
+      - name: Gate
+        # TODO: drop --advisory once the weights in scripts/gate.py have been
+        # tuned against real findings (give it ~2 weeks of PRs).
+        run: uv run python scripts/gate.py review.json --min-score 80 --advisory
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: agent-review
+          path: review.json
