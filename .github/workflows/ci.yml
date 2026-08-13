@@ -79,8 +79,11 @@ jobs:
       - name: Build the diff
         run: |
           git fetch --no-tags origin "${{ github.base_ref }}"
-          git diff --unified=3 \
-            "origin/${{ github.base_ref }}...HEAD" -- '*.py' > pr.diff
+          # Source and config, not data. '*.py' alone would have skipped every
+          # pull request that only touches CI — which is exactly where the
+          # first batch of bugs in this pipeline lived.
+          git diff --unified=3 "origin/${{ github.base_ref }}...HEAD" -- \
+            '*.py' '*.yml' '*.yaml' '*.toml' > pr.diff
           echo "diff size: $(wc -c < pr.diff) bytes"
 
       - name: Review
