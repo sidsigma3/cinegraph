@@ -107,21 +107,40 @@ def main() -> int:
         write_outputs(score="", findings=0, verdict="not-reviewed")
         return 0
 
+    # Coverage caveats belong in the headline, not in a footnote after it. A
+    # reader who stops at "Score 100.0" must not be left believing the whole
+    # diff was examined when a lens died or the diff was cut short.
+    lens_errors: dict = data.get("lens_errors") or {}
+    caveats = []
+    if lens_errors:
+        caveats.append(f"{', '.join(f'`{n}`' for n in lens_errors)} lens did not run")
+    if data.get("truncated"):
+        caveats.append("diff truncated")
+
+    headline = f"**Score {score:.1f}** / 100 | threshold {args.min_score:.0f} | "
+    if caveats:
+        headline = f"**PARTIAL REVIEW** — {'; '.join(caveats)}\n\n" + headline
+
     lines = [
         SUMMARY_HEADER,
-        (
-            f"**Score {score:.1f}** / 100 | threshold {args.min_score:.0f} | "
-            f"{len(findings)} confirmed, {len(data.get('refuted', []))} refuted\n\n"
-        ),
+        headline,
+        f"{len(findings)} confirmed, {len(data.get('refuted', []))} refuted\n\n",
     ]
     if findings:
         lines.append("| severity | where | what |\n|---|---|---|\n")
         for f in sorted(findings, key=lambda f: WEIGHTS[f["severity"]], reverse=True):
             lines.append(f"| `{f['severity']}` | `{f['file']}:{f['line']}` | {f['summary']} |\n")
+    elif caveats:
+        lines.append("No confirmed findings *in the parts that were reviewed*.\n")
     else:
         lines.append("No confirmed findings.\n")
 
     print("".join(lines))
+
+    for name, err in lens_errors.items():
+        print(f"::warning::the {name} lens did not run: {err}")
+    if data.get("truncated"):
+        print("::warning::diff was truncated - the review covered only part of this change")
 
     failed = False
     if blockers:
@@ -135,13 +154,8 @@ def main() -> int:
     else:
         print(f"PASS - score {score:.1f}, auto-merge eligible")
 
-    # A truncated diff means the gate did not see the whole change. Saying so
-    # is mandatory: a silent partial review reads as full coverage.
-    if data.get("truncated"):
-        print("::warning::diff was truncated - the review covered only part of this change")
-        lines.append("\n> :warning: Diff truncated — only part of this change was reviewed.\n")
-
-    lines.append(f"\n**Verdict: {'FAIL' if failed else 'PASS'}**\n")
+    verdict = "FAIL" if failed else ("PASS (partial)" if caveats else "PASS")
+    lines.append(f"\n**Verdict: {verdict}**\n")
     write_summary("".join(lines))
     write_outputs(
         score=f"{score:.1f}",
