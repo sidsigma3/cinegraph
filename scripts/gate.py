@@ -77,6 +77,21 @@ def main() -> int:
 
     annotate(findings)
 
+    # "Nothing was reviewed" and "reviewed, found nothing" both produce an
+    # empty findings list and therefore a score of 100. Rendering them the
+    # same way turns a skipped review into a clean bill of health, which is
+    # the exact failure this gate exists to prevent. Say which one happened.
+    if not data.get("reviewed", True):
+        body = (
+            f"{SUMMARY_HEADER}**Not reviewed.** No files matching the review "
+            "filter changed in this pull request, so no code was sent to the "
+            "model. This is *not* a passing score.\n"
+        )
+        print(body)
+        print("::notice::no reviewable change in this PR - the agent did not run")
+        write_summary(body)
+        return 0
+
     lines = [
         SUMMARY_HEADER,
         (
@@ -94,9 +109,7 @@ def main() -> int:
     print("".join(lines))
 
     failed = False
-    if not data.get("reviewed", True):
-        print("no reviewable change in this PR")
-    elif blockers:
+    if blockers:
         print(f"::error::FAIL - {len(blockers)} blocker-severity finding(s)")
         failed = True
     elif score < args.min_score:

@@ -53,4 +53,5 @@ jobs:
           ls -la dist/
 
       - name: Smoke test
-        run: echo "TODO: hit the deployed MCP server and assert it answers"
+        run: |
+          echo "TODO: hit the deployed MCP server and assert it answers"
