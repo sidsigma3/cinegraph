@@ -1,11 +1,17 @@
-# CD. Fires on a version tag, not on every push to main — you decide when a
-# release happens, the pipeline decides whether it is allowed to.
+# CD — release automation.
 #
-#   git tag v0.1.1 && git push origin v0.1.1
+# Fires on a version tag, not on every merge to main. You decide when a release
+# happens; the pipeline decides whether it is allowed to.
 #
-# The manual approval knob is `environment: production`. Configure required
-# reviewers under Settings -> Environments -> production. Until you do, this
-# deploys without asking.
+#   # 1. make sure pyproject.toml version matches what you are about to tag
+#   # 2. merge everything you want in the release to main, then:
+#   git checkout main && git pull
+#   git tag v0.1.0
+#   git push origin v0.1.0
+#
+# The `release` job pauses for approval if you configure
+# Settings -> Environments -> production -> Required reviewers.
+# Without that, it ships as soon as `verify` is green.
 
 name: Deploy
 
@@ -13,7 +19,14 @@ on:
   push:
     tags: ["v*"]
 
+# Least privilege by default; the release job widens this for itself only.
+permissions:
+  contents: read
+
 jobs:
+  # Re-runs the full deterministic gate against the tagged commit. CI already
+  # ran on the PR, but a tag can point at any commit — never assume the thing
+  # you are shipping is the thing you tested.
   verify:
     runs-on: ubuntu-latest
     steps:
@@ -22,36 +35,72 @@ jobs:
         with:
           enable-cache: true
       - run: uv sync --dev
-      - run: uv run ruff check src tests scripts
-      - run: uv run pytest -q
-      - name: Build the wheel
+
+      - name: Tag must match the package version
+        run: uv run python scripts/check_version.py
+
+      - name: Lint
+        run: uv run ruff check src tests scripts
+      - name: Format
+        run: uv run ruff format --check scripts
+      - name: Tests
+        env:
+          # Same fakes as ci.yml — config.py requires these to be present and
+          # parseable; nothing here ever opens a connection.
+          DATABASE_URL: postgresql://ci:ci@localhost:5432/ci
+          GOOGLE_API_KEY: not-a-real-key
+          NEO4J_URI: bolt://localhost:7687
+          NEO4J_USERNAME: neo4j
+          NEO4J_PASSWORD: not-a-real-password
+        run: uv run pytest -q
+
+      - name: Build the wheel and sdist
         run: uv build
+
       - uses: actions/upload-artifact@v4
         with:
           name: dist
           path: dist/
+          if-no-files-found: error
 
-  deploy:
+  release:
     runs-on: ubuntu-latest
     needs: verify
     environment: production
+    permissions:
+      contents: write        # creating a Release writes to the repo
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0     # --generate-notes diffs against the previous tag
+
       - uses: actions/download-artifact@v4
         with:
           name: dist
           path: dist/
 
-      # Replace this step with the real target. For CineGraph that is likely:
-      #   - docker build/push of the `cinegraph mcp` server, and
-      #   - `cinegraph embed --rebuild` / `cinegraph graph rebuild` to refresh
-      #     the derived stores if the ontology changed.
-      # Keep the derived-store rebuild idempotent: this step can run twice.
-      - name: Deploy
+      - name: Publish the release
+        env:
+          # `gh` is preinstalled on GitHub runners. Using it directly rather
+          # than a third-party action means one less `uses:` with access to
+          # this job's token.
+          GH_TOKEN: ${{ github.token }}
         run: |
-          echo "TODO: ship dist/ to the real target"
           ls -la dist/
+          # Explicit, not dist/* — uv build also writes a .gitignore in there.
+          gh release create "$GITHUB_REF_NAME" dist/*.whl dist/*.tar.gz \
+            --title "$GITHUB_REF_NAME" \
+            --generate-notes \
+            --verify-tag
 
-      - name: Smoke test
+      - name: Summary
         run: |
-          echo "TODO: hit the deployed MCP server and assert it answers"
+          {
+            echo "### Released $GITHUB_REF_NAME"
+            echo
+            echo "https://github.com/$GITHUB_REPOSITORY/releases/tag/$GITHUB_REF_NAME"
+            echo
+            echo '```bash'
+            echo "pip install https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/cinegraph-${GITHUB_REF_NAME#v}-py3-none-any.whl"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

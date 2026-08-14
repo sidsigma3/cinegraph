@@ -89,6 +89,102 @@ and add `agent-review` to the required checks.
 Turning an untuned LLM gate on as a hard blocker on day one is the most reliable
 way to get it deleted by day three.
 
+## Using the reviewer in another repository
+
+`agent-review.yml` is a reusable workflow, so any repo can call it as a job:
+
+```yaml
+jobs:
+  review:
+    uses: sidsigma3/cinegraph/.github/workflows/agent-review.yml@main
+    with:
+      paths: "*.js *.ts *.tsx"     # space separated, no quotes
+      min-score: 80
+    secrets:
+      GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
+```
+
+| Input | Default | Notes |
+|---|---|---|
+| `paths` | `*.py *.yml *.yaml *.toml` | **change this.** The default reviews nothing in a JS repo |
+| `min-score` | `80` | fail below. Higher is better — 100 is clean |
+| `review-score` | `90` | between the two, warn that a human should look |
+| `advisory` | `false` | report but never fail. Opt in while tuning |
+| `model` | `gemini-3.6-flash` | Gemini only today |
+| `reviewer-ref` | `main` | which version of the scripts to run |
+
+Outputs `score` and `verdict` (`pass` / `fail` / `not-reviewed`), so a caller can
+branch on the result.
+
+Things a caller needs to know:
+
+- **Bring your own key.** Nothing is shared but the code. Fork pull requests get
+  no secrets, so guard the job with
+  `github.event.pull_request.head.repo.fork == false`.
+- **Pull requests only.** The job diffs against the base branch, which a push to
+  main does not have.
+- **Put it after lint and tests**, gated with `needs:`. Reviewing code whose
+  tests already fail spends tokens to tell you something you know.
+- **Budget 20–60 s**, network-bound on three lens calls plus one per finding.
+- It reviews *changed source code*. It is not a dependency scanner — for CVEs in
+  packages use `npm audit` or Dependabot, which are free and deterministic.
+
+The mechanic worth understanding: when another repo calls this, `actions/checkout`
+checks out *their* code, not CineGraph's. The workflow file travels but the
+scripts beside it do not, so the workflow does a second, sparse checkout of
+`sidsigma3/cinegraph` into `.agent-review/` to fetch them.
+
+## Releasing
+
+`deploy.yml` fires on a `v*` tag, never on a merge. Two jobs: `verify` re-runs
+the whole deterministic gate against the tagged commit, then `release` builds a
+GitHub Release with the wheel and sdist attached.
+
+```bash
+git checkout main && git pull          # tag what is actually on main
+# bump `version` in pyproject.toml if needed, commit it
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+`verify` re-tests on purpose. CI already ran on the pull request, but a tag can
+point at any commit — never assume the thing you are shipping is the thing you
+tested. It also runs `scripts/check_version.py`, which fails the release if the
+tag and `pyproject.toml` disagree; a wheel named `cinegraph-0.1.0` attached to a
+release called `v0.2.0` is the kind of mistake nobody notices until a bug report
+arrives against a version that was never built.
+
+The pause before `release` is `environment: production`. It does nothing until
+you create that environment and add yourself under *Settings → Environments →
+production → Required reviewers*. Environment secrets live there too, and are
+strictly better than repository secrets for deploys: a secret scoped to
+`production` cannot be read by `static` or `agent-review`.
+
+To roll back, tag the previous commit again under a new version, or point people
+at the older release. Note that code rollback is easy and **data rollback is
+not** — see the derived-store warning below.
+
+### The derived stores are the risky part
+
+Shipping the code is the easy half. `movie_vectors` and the Neo4j graph are
+*projections* of Postgres, and a release can invalidate them without failing a
+single test: change `EMBED_MODEL` and every stored vector came from a different
+model; change the ontology and the graph no longer matches the code querying it.
+
+So a real deployment here is not just the wheel:
+
+```
+1. ship the code
+2. cinegraph drift show                       is the derived state still valid?
+3. cinegraph embed --rebuild / graph rebuild  if not — must be idempotent
+4. cinegraph eval local --json                did quality survive the rebuild?
+5. smoke test
+```
+
+Step 3 has to tolerate running twice, because retries happen. And once you have
+rebuilt embeddings with a new model the old vectors are gone unless you kept
+them — which is why step 4 exists before you rebuild the second store.
+
 ## The eval baseline
 
 `evals-baseline.json` is the contract for layer 4. It does not exist yet —

@@ -1,0 +1,128 @@
+# A reusable workflow. Any repository can call this as a job:
+#
+#   jobs:
+#     review:
+#       uses: sidsigma3/cinegraph/.github/workflows/agent-review.yml@main
+#       with:
+#         paths: "*.js *.ts *.tsx"      # space separated, no quotes
+#         min-score: 80
+#       secrets:
+#         GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
+#
+# The caller supplies their own API key; nothing is shared but the code.
+#
+# The mechanic that makes this work, and the one that surprises people: when
+# another repo calls this workflow, `actions/checkout` checks out *their* repo,
+# not this one. The workflow file travels; the scripts beside it do not. So the
+# reviewer's own code is fetched as an explicit second checkout below.
+
+name: Agent Review (reusable)
+
+on:
+  workflow_call:
+    inputs:
+      paths:
+        description: 'Pathspecs to review, space separated. e.g. "*.py *.ts"'
+        type: string
+        default: "*.py *.yml *.yaml *.toml"
+      min-score:
+        description: "Fail below this score (0-100, higher is better)"
+        type: number
+        default: 80
+      review-score:
+        description: "Between min-score and this, warn that a human should look"
+        type: number
+        default: 90
+      advisory:
+        description: "Report but never fail the job. Off by default on purpose."
+        type: boolean
+        default: false
+      model:
+        description: "Gemini model id"
+        type: string
+        default: gemini-3.6-flash
+      python-version:
+        type: string
+        default: "3.11"
+      reviewer-ref:
+        description: "Ref of sidsigma3/cinegraph to take the scripts from"
+        type: string
+        default: main
+    secrets:
+      GOOGLE_API_KEY:
+        description: "Your own Google AI key. Never shared, never logged."
+        required: true
+    outputs:
+      score:
+        description: "Score out of 100, or empty if nothing was reviewed"
+        value: ${{ jobs.review.outputs.score }}
+      verdict:
+        description: "pass | fail | not-reviewed"
+        value: ${{ jobs.review.outputs.verdict }}
+
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    # Diffing needs a base branch, which only a pull request has.
+    if: github.event_name == 'pull_request'
+    outputs:
+      score: ${{ steps.gate.outputs.score }}
+      verdict: ${{ steps.gate.outputs.verdict }}
+    steps:
+      # 1. The caller's code. fetch-depth: 0 so the base branch is reachable.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # 2. The reviewer's own code, into a subdirectory. sparse-checkout keeps
+      #    this to the two scripts rather than cloning all of CineGraph.
+      - uses: actions/checkout@v4
+        with:
+          repository: sidsigma3/cinegraph
+          ref: ${{ inputs.reviewer-ref }}
+          path: .agent-review
+          sparse-checkout: scripts
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ inputs.python-version }}
+          cache: pip
+
+      - run: pip install -r .agent-review/scripts/requirements-review.txt
+
+      - name: Build the diff
+        env:
+          PATHS: ${{ inputs.paths }}
+        run: |
+          git fetch --no-tags origin "$GITHUB_BASE_REF"
+          # set -f disables globbing so "*.py" reaches git as a pathspec
+          # instead of being expanded against the working directory first.
+          # Passing PATHS through env rather than inlining the expression
+          # keeps caller input out of the script text.
+          set -f
+          git diff --unified=3 "origin/$GITHUB_BASE_REF...HEAD" -- $PATHS > pr.diff
+          set +f
+          echo "diff size: $(wc -c < pr.diff) bytes"
+
+      - name: Review
+        env:
+          GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
+          REVIEW_MODEL: ${{ inputs.model }}
+        run: |
+          python .agent-review/scripts/agent_review.py \
+            --diff pr.diff --out review.json
+
+      - name: Gate
+        id: gate
+        run: |
+          python .agent-review/scripts/gate.py review.json \
+            --min-score ${{ inputs.min-score }} \
+            --review-score ${{ inputs.review-score }} \
+            ${{ inputs.advisory && '--advisory' || '' }}
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: agent-review
+          path: review.json
+          if-no-files-found: ignore
