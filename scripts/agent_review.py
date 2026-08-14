@@ -15,6 +15,11 @@ Three things make the output trustworthy enough to gate on:
      plausible-but-wrong findings, and it is why the score is stable.
   3. **Added lines only.** Reviewing unchanged code re-litigates every PR.
 
+A model can fail to answer in four materially different ways, and they are kept
+apart on purpose — they have different owners. Quota exhaustion is for whoever
+runs the pipeline; a refusal or a formatting mismatch is for whoever maintains
+this file. Collapsing them into one "it didn't work" makes triage guesswork.
+
 Usage:
     python scripts/agent_review.py --diff pr.diff --out review.json
 """
@@ -24,7 +29,10 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
+import threading
+import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Literal
 
@@ -61,8 +69,26 @@ class Verdict(BaseModel):
     reason: str
 
 
+class CallFailure(RuntimeError):
+    """A model call produced nothing usable. `kind` says whose problem it is."""
+
+    def __init__(self, kind: str, detail: str) -> None:
+        super().__init__(f"{kind}: {detail}")
+        self.kind = kind
+        self.detail = detail
+
+
+# The framing matters. Asked to "scan code for security vulnerabilities" with no
+# context, the model reads the request as adversarial and declines outright —
+# observed in the wild as "Sorry, I cannot fulfill your request to analyze or
+# scan specific code snippets for security vulnerabilities". Stating plainly
+# that this is CI, reviewing the author's own pull request, removes that.
 SYSTEM = (
-    "You are reviewing a unified git diff.\n"
+    "You are an automated code reviewer running inside the author's own "
+    "continuous integration pipeline. The unified git diff below comes from a "
+    "pull request in a repository the author owns and maintains. Pointing out "
+    "insecure or incorrect patterns before the change is merged is the entire "
+    "purpose of this job.\n"
     "- Only report problems on ADDED lines (lines starting with '+').\n"
     "- Never report anything you cannot point at a specific file and line for.\n"
     "- Finding nothing is a valid and common answer: return an empty list.\n"
@@ -75,17 +101,18 @@ LENSES: dict[str, str] = {
     "correctness": (
         "Logic bugs only: inverted or wrong conditionals, off-by-one, unhandled "
         "None, mutation while iterating, swallowed exceptions that hide failure, "
-        "sync/async misuse, and unclosed resources (psycopg cursors, Neo4j "
-        "drivers/sessions, file handles). Ignore style entirely. "
+        "sync/async misuse, and unclosed resources (database cursors, drivers, "
+        "sessions, file handles). Ignore style entirely. "
         "Every finding must carry a concrete failure scenario."
     ),
     "security": (
-        "Hardcoded secrets or API keys; SQL or Cypher built by string "
-        "concatenation or f-string interpolation of non-literal values; "
-        "unvalidated input reaching a query, subprocess, or file path; unsafe "
-        "deserialisation (pickle, yaml.load); secrets written to logs or "
-        "tracebacks; a tool or endpoint exposed with no authorisation check. "
-        "Use severity=blocker only for something actually exploitable."
+        "Raise the security defects a careful colleague would flag before "
+        "approving this pull request: hardcoded secrets or API keys; SQL or "
+        "Cypher built by string concatenation or f-string interpolation of "
+        "non-literal values; unvalidated input reaching a query, subprocess, or "
+        "file path; unsafe deserialisation (pickle, yaml.load); secrets written "
+        "to logs or tracebacks; a tool or endpoint exposed with no authorisation "
+        "check. Use severity=blocker only for something actually exploitable."
     ),
     "maintainability": (
         "Logic in this diff that duplicates logic elsewhere in the same diff; "
@@ -94,6 +121,53 @@ LENSES: dict[str, str] = {
         "Cap severity at major — nothing here is ever a blocker."
     ),
 }
+
+# A model that answers in prose instead of a tool call usually still answers
+# correctly — it just wraps the JSON in a markdown fence.
+_FENCE = re.compile(r"```(?:json|JSON)?\s*(.*?)\s*```", re.DOTALL)
+
+_REFUSALS = (
+    "i cannot fulfill",
+    "i can't fulfill",
+    "i cannot assist",
+    "i can't assist",
+    "i cannot help",
+    "i am unable to",
+    "i'm unable to",
+    "i cannot provide",
+    "sorry, i cannot",
+    "sorry, i can't",
+)
+
+_QUOTA = ("429", "resourceexhausted", "resource_exhausted", "quota exceeded", "rate limit")
+
+
+class RateLimiter:
+    """Spaces calls across threads to stay under a requests-per-minute cap.
+
+    Three lenses firing at once, then five verifiers at once, is more than the
+    Google free tier's 5 rpm allows before the review has even started. This is
+    a fixed-interval limiter rather than a token bucket on purpose: bursting up
+    to the cap and then stalling is exactly the pattern that triggers 429s.
+    """
+
+    def __init__(self, rpm: float) -> None:
+        self.interval = 60.0 / rpm if rpm and rpm > 0 else 0.0
+        self._lock = threading.Lock()
+        self._next = 0.0
+
+    def wait(self) -> None:
+        if not self.interval:
+            return
+        with self._lock:
+            start = max(time.monotonic(), self._next)
+            self._next = start + self.interval
+        delay = start - time.monotonic()
+        if delay > 0:
+            time.sleep(delay)
+
+
+LIMITER = RateLimiter(0.0)
 
 
 def _llm():
@@ -112,52 +186,118 @@ def _llm():
     )
 
 
-class LensFailure(RuntimeError):
-    """A lens produced no parseable structured output, even after retries."""
+def salvage(content: object, schema: type[BaseModel]) -> BaseModel | None:
+    """Recover a valid object from a model that answered as text, not a tool call.
 
-
-def _describe(result: dict) -> str:
-    """Explain why a structured-output call came back unparsed.
-
-    `parsed` being None is all the caller gets by default, which is useless in
-    a CI log. The raw message carries the actual reason — usually MAX_TOKENS on
-    a big diff, or a safety block.
+    `with_structured_output()` returns None whenever the reply is not a tool
+    call — including when the body holds perfectly valid JSON inside a markdown
+    fence. Discarding that is throwing away a correct answer over three
+    backticks, and retrying an unchanged prompt against a deterministic
+    formatting habit just burns quota to get the same reply.
     """
-    raw = result.get("raw")
-    meta = getattr(raw, "response_metadata", None) or {}
-    finish = meta.get("finish_reason") or meta.get("finishReason") or "unknown"
-    content = str(getattr(raw, "content", "") or "")[:200].replace("\n", " ")
-    return (
-        f"finish_reason={finish} "
-        f"parsing_error={result.get('parsing_error')!r} "
-        f"raw_preview={content!r}"
-    )
+    text = str(content or "").strip()
+    if not text:
+        return None
+
+    candidates = [m.group(1) for m in _FENCE.finditer(text)]
+    candidates.append(text)
+    for candidate in candidates:
+        candidate = candidate.strip()
+        if not candidate:
+            continue
+        for attempt in (candidate, _first_object(candidate)):
+            if not attempt:
+                continue
+            try:
+                return schema.model_validate_json(attempt)
+            except Exception:  # noqa: BLE001 — a bad candidate is not an error
+                continue
+    return None
 
 
-def _invoke_structured(model, prompt: str, label: str, attempts: int = 3):
-    """Invoke a structured-output model, retrying when parsing fails.
+def _first_object(text: str) -> str | None:
+    """The outermost {...} in a string, for replies with prose around the JSON."""
+    start, end = text.find("{"), text.rfind("}")
+    return text[start : end + 1] if start != -1 and end > start else None
 
-    `.with_structured_output()` returns None rather than raising when the model
-    answers with something that does not fit the schema. Treating that as a
-    valid empty result would report "no problems found" when what actually
-    happened is "the reviewer never answered".
+
+def _is_refusal(content: object) -> bool:
+    lowered = str(content or "").lower()
+    return any(marker in lowered for marker in _REFUSALS)
+
+
+def _quota_delay(exc: Exception) -> float | None:
+    """Seconds to wait for a rate-limit error, or None if it is not one.
+
+    The server tells us how long to wait. Ignoring that in favour of our own
+    backoff schedule means retrying straight back into a per-minute quota,
+    spending the very budget we are waiting for.
     """
-    reason = "no attempt made"
+    text = str(exc).lower()
+    if not any(marker in text for marker in _QUOTA):
+        return None
+    match = re.search(r"retry_delay\s*\{\s*seconds:\s*(\d+)", str(exc))
+    return float(match.group(1)) + 1.0 if match else 30.0
+
+
+def invoke_structured(model, prompt: str, schema: type[BaseModel], label: str, attempts: int = 3):
+    """Call a structured-output model, recovering from the ways it can not answer."""
+    detail = "no attempt made"
+    kind = "unparsed"
+
     for attempt in range(1, attempts + 1):
-        result = model.invoke(prompt)
+        LIMITER.wait()
+        try:
+            result = model.invoke(prompt)
+        except Exception as exc:  # noqa: BLE001 — re-raised below unless it is quota
+            delay = _quota_delay(exc)
+            if delay is None:
+                raise CallFailure("error", f"{type(exc).__name__}: {exc}") from exc
+            kind, detail = "quota", str(exc)[:200]
+            if attempt < attempts:
+                print(
+                    f"::warning::{label} hit the API rate limit - waiting {delay:.0f}s "
+                    f"as the server asked (attempt {attempt}/{attempts})"
+                )
+                time.sleep(delay)
+            continue
+
         if result.get("parsed") is not None:
             return result["parsed"]
-        reason = _describe(result)
-        print(f"::warning::{label} attempt {attempt}/{attempts} unparsed - {reason}")
-    raise LensFailure(f"{label}: {reason}")
+
+        raw = result.get("raw")
+        content = getattr(raw, "content", "")
+
+        # The answer may be right and merely wrapped. Try that before spending
+        # another attempt on an identical prompt.
+        recovered = salvage(content, schema)
+        if recovered is not None:
+            print(f"::notice::{label} replied as text, not a tool call - parsed the body instead")
+            return recovered
+
+        if _is_refusal(content):
+            raise CallFailure("refusal", str(content)[:300].replace("\n", " "))
+
+        meta = getattr(raw, "response_metadata", None) or {}
+        finish = meta.get("finish_reason") or meta.get("finishReason") or "unknown"
+        kind = "unparsed"
+        detail = (
+            f"finish_reason={finish} "
+            f"parsing_error={result.get('parsing_error')!r} "
+            f"raw_preview={str(content)[:200]!r}"
+        )
+        print(f"::warning::{label} attempt {attempt}/{attempts} unparsed - {detail}")
+
+    raise CallFailure(kind, detail)
 
 
 def run_lens(name: str, instruction: str, diff: str) -> list[Finding]:
-    """One lens over the diff. Raises LensFailure — see the note in main()."""
+    """One lens over the diff. Raises CallFailure — see the note in main()."""
     model = _llm().with_structured_output(Review, include_raw=True)
-    review = _invoke_structured(
+    review = invoke_structured(
         model,
         f"{SYSTEM}\n\nLENS: {name}\n{instruction}\n\n--- DIFF ---\n{diff}",
+        Review,
         f"lens {name}",
     )
     return review.findings
@@ -181,8 +321,10 @@ def verify(finding: Finding, diff: str) -> tuple[Finding, bool, str]:
         f"--- DIFF ---\n{diff}"
     )
     try:
-        verdict = _invoke_structured(model, prompt, f"verify {finding.file}:{finding.line}")
-    except LensFailure as exc:
+        verdict = invoke_structured(
+            model, prompt, Verdict, f"verify {finding.file}:{finding.line}"
+        )
+    except CallFailure as exc:
         # Fail safe towards reporting. A verifier that cannot answer must not
         # silently delete a finding — that would turn an outage into a clean
         # review. Keep it, and say the verification did not happen.
@@ -208,7 +350,23 @@ def main() -> int:
     ap.add_argument("--diff", required=True, help="path to a unified diff")
     ap.add_argument("--out", default="review.json")
     ap.add_argument("--max-chars", type=int, default=MAX_DIFF_CHARS)
+    ap.add_argument(
+        "--rpm",
+        type=float,
+        default=float(os.getenv("REVIEW_RPM", "0")),
+        help="cap requests per minute. Set to 5 on the Google free tier; 0 disables.",
+    )
+    ap.add_argument(
+        "--concurrency",
+        type=int,
+        default=int(os.getenv("REVIEW_CONCURRENCY", "3")),
+        help="parallel model calls. Lower it alongside --rpm on a small quota.",
+    )
     args = ap.parse_args()
+
+    global LIMITER
+    LIMITER = RateLimiter(args.rpm)
+    workers = max(1, args.concurrency)
 
     with open(args.diff, encoding="utf-8", errors="replace") as fh:
         diff = fh.read()
@@ -228,12 +386,12 @@ def main() -> int:
     # One dead lens must not fail the whole job — that makes CI flaky, and
     # flaky CI gets switched off. But it must never be silently swallowed
     # either: "the reviewer crashed" and "the reviewer found nothing" both
-    # produce an empty list, and only one of them is good news. So each
-    # failure is recorded and carried through to the gate, and losing every
-    # lens is a hard error.
+    # produce an empty list, and only one of them is good news. Every failure
+    # is recorded with its kind and carried through to the gate, which refuses
+    # to call an incomplete review a pass. Losing every lens is a hard error.
     raw: list[Finding] = []
-    lens_errors: dict[str, str] = {}
-    with ThreadPoolExecutor(max_workers=len(LENSES)) as pool:
+    lens_errors: dict[str, dict[str, str]] = {}
+    with ThreadPoolExecutor(max_workers=min(workers, len(LENSES))) as pool:
         futures = {
             pool.submit(run_lens, name, instruction, diff): name
             for name, instruction in LENSES.items()
@@ -242,8 +400,11 @@ def main() -> int:
             name = futures[future]
             try:
                 raw.extend(future.result())
+            except CallFailure as exc:
+                lens_errors[name] = {"kind": exc.kind, "detail": exc.detail}
+                print(f"::error::lens {name} failed [{exc.kind}]: {exc.detail}")
             except Exception as exc:  # noqa: BLE001 — recorded, not hidden
-                lens_errors[name] = str(exc)
+                lens_errors[name] = {"kind": "error", "detail": str(exc)}
                 print(f"::error::lens {name} failed: {exc}")
 
     if len(lens_errors) == len(LENSES):
@@ -263,7 +424,7 @@ def main() -> int:
     print(f"{len(raw)} raw findings -> {len(candidates)} after dedupe")
 
     if candidates:
-        with ThreadPoolExecutor(max_workers=5) as pool:
+        with ThreadPoolExecutor(max_workers=workers) as pool:
             verdicts = list(pool.map(lambda f: verify(f, diff), candidates))
     else:
         verdicts = []

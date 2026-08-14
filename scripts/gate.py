@@ -30,6 +30,15 @@ WEIGHTS = {"blocker": 40.0, "major": 12.0, "minor": 4.0, "nit": 1.0}
 
 SUMMARY_HEADER = "### Agent review\n\n"
 
+# Who has to act, per failure kind. A red X that does not say whose problem it
+# is gets forwarded around a team until someone guesses.
+OWNER = {
+    "quota": "quota exhausted - the pipeline owner should raise the API limit or lower --rpm",
+    "refusal": "the model declined the task - the reviewer's prompt needs work",
+    "unparsed": "the reply did not fit the schema - the reviewer's parsing needs work",
+    "error": "unexpected error - check the log above",
+}
+
 
 def annotate(findings: list[dict]) -> None:
     """Emit GitHub workflow commands so findings appear inline on the diff."""
@@ -78,6 +87,11 @@ def main() -> int:
         "--advisory",
         action="store_true",
         help="report but always exit 0 — use this for the first weeks",
+    )
+    ap.add_argument(
+        "--allow-partial",
+        action="store_true",
+        help="do not fail when a lens died or the diff was truncated",
     )
     args = ap.parse_args()
 
@@ -137,8 +151,14 @@ def main() -> int:
 
     print("".join(lines))
 
+    # A quota failure is for whoever runs the pipeline to fix; a refusal or a
+    # parsing failure is for whoever maintains the reviewer. Same red X, very
+    # different next step, so say which.
     for name, err in lens_errors.items():
-        print(f"::warning::the {name} lens did not run: {err}")
+        kind = err.get("kind", "error") if isinstance(err, dict) else "error"
+        detail = err.get("detail", err) if isinstance(err, dict) else err
+        print(f"::warning::the {name} lens did not run [{kind}]: {detail}")
+        print(f"::notice::{OWNER.get(kind, OWNER['error'])}")
     if data.get("truncated"):
         print("::warning::diff was truncated - the review covered only part of this change")
 
@@ -149,19 +169,37 @@ def main() -> int:
     elif score < args.min_score:
         print(f"::error::FAIL - score {score:.1f} is below the {args.min_score} threshold")
         failed = True
+
+    # Coverage is gated separately from score, and it has to be: an unreviewed
+    # diff produces zero findings, zero penalty, and therefore a perfect 100.
+    # The score is structurally incapable of expressing "nobody looked", so
+    # asking it to is how a broken reviewer ends up labelled auto-merge
+    # eligible. Fail closed — if this proves flaky, fix the reviewer rather
+    # than lower the bar. `--advisory` already exists for a soft landing.
+    if caveats:
+        if args.allow_partial:
+            joined = "; ".join(caveats)
+            print(f"::warning::incomplete coverage ({joined}) - allowed by --allow-partial")
+        else:
+            print(f"::error::FAIL - incomplete review coverage: {'; '.join(caveats)}")
+            failed = True
+
+    if failed:
+        verdict, label = "fail", "FAIL"
+    elif caveats:
+        # Never "auto-merge eligible": some categories were never examined.
+        verdict, label = "partial", "PASS (partial - coverage incomplete)"
+        print(f"::warning::PASS with incomplete coverage - score {score:.1f}, needs a human")
     elif score < args.review_score:
+        verdict, label = "pass", "PASS (human approval required)"
         print(f"::warning::PASS with reservations - score {score:.1f}, human approval required")
     else:
+        verdict, label = "pass", "PASS"
         print(f"PASS - score {score:.1f}, auto-merge eligible")
 
-    verdict = "FAIL" if failed else ("PASS (partial)" if caveats else "PASS")
-    lines.append(f"\n**Verdict: {verdict}**\n")
+    lines.append(f"\n**Verdict: {label}**\n")
     write_summary("".join(lines))
-    write_outputs(
-        score=f"{score:.1f}",
-        findings=len(findings),
-        verdict="fail" if failed else "pass",
-    )
+    write_outputs(score=f"{score:.1f}", findings=len(findings), verdict=verdict)
 
     if failed and args.advisory:
         print("::notice::advisory mode - not blocking the merge")

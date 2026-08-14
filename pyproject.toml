@@ -1,6 +1,6 @@
 [project]
 name = "cinegraph"
-version = "0.1.0"
+version = "0.1.1"
 description = "One dataset, three stores, three agents — Postgres vs pgvector vs Neo4j"
 readme = "README.md"
 requires-python = ">=3.11"

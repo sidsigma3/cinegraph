@@ -95,14 +95,30 @@ way to get it deleted by day three.
 
 ```yaml
 jobs:
-  review:
-    uses: sidsigma3/cinegraph/.github/workflows/agent-review.yml@main
+  agent-review:
+    # `needs` must name YOUR OWN job key — whatever your lint/test job is
+    # called. It is not a fixed word.
+    needs: ci
+    # Both halves matter. On a `push` event `github.event.pull_request` is
+    # null, and GitHub coerces null and false alike to 0 — so the fork check
+    # alone evaluates true on a push to main.
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.fork == false
+    uses: sidsigma3/cinegraph/.github/workflows/agent-review.yml@v0.1.1
     with:
       paths: "*.js *.ts *.tsx"     # space separated, no quotes
       min-score: 80
+      rpm: 5                       # required on the Google AI free tier
+      reviewer-ref: v0.1.1         # keep in step with the @ref above
     secrets:
       GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
 ```
+
+**On the free tier, set `rpm: 5`.** Google allows 5 requests per minute there,
+and three lenses firing in parallel exceed that before the review starts. The
+symptom is a `429`, after which Gemini answers as plain text rather than a tool
+call — which looks like a parsing bug and is really a quota one.
 
 | Input | Default | Notes |
 |---|---|---|
@@ -110,8 +126,18 @@ jobs:
 | `min-score` | `80` | fail below. Higher is better — 100 is clean |
 | `review-score` | `90` | between the two, warn that a human should look |
 | `advisory` | `false` | report but never fail. Opt in while tuning |
+| `allow-partial` | `false` | pass even when a lens died. See below |
+| `rpm` | `0` | cap requests/minute. **Set to 5 on the free tier** |
+| `concurrency` | `3` | parallel model calls |
 | `model` | `gemini-3.6-flash` | Gemini only today |
 | `reviewer-ref` | `main` | which version of the scripts to run |
+
+**Incomplete coverage fails by default.** A review that did not happen produces
+zero findings, zero penalty, and therefore a perfect 100 — the score is
+structurally incapable of expressing "nobody looked". So coverage is gated
+separately: if a lens died or the diff was truncated, the job fails and the
+verdict is `partial`, never `pass`. `allow-partial: true` restores the lenient
+behaviour; `advisory: true` is the better soft landing while tuning.
 
 Outputs `score` and `verdict` (`pass` / `fail` / `not-reviewed`), so a caller can
 branch on the result.
