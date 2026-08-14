@@ -89,6 +89,57 @@ and add `agent-review` to the required checks.
 Turning an untuned LLM gate on as a hard blocker on day one is the most reliable
 way to get it deleted by day three.
 
+## Releasing
+
+`deploy.yml` fires on a `v*` tag, never on a merge. Two jobs: `verify` re-runs
+the whole deterministic gate against the tagged commit, then `release` builds a
+GitHub Release with the wheel and sdist attached.
+
+```bash
+git checkout main && git pull          # tag what is actually on main
+# bump `version` in pyproject.toml if needed, commit it
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+`verify` re-tests on purpose. CI already ran on the pull request, but a tag can
+point at any commit — never assume the thing you are shipping is the thing you
+tested. It also runs `scripts/check_version.py`, which fails the release if the
+tag and `pyproject.toml` disagree; a wheel named `cinegraph-0.1.0` attached to a
+release called `v0.2.0` is the kind of mistake nobody notices until a bug report
+arrives against a version that was never built.
+
+The pause before `release` is `environment: production`. It does nothing until
+you create that environment and add yourself under *Settings → Environments →
+production → Required reviewers*. Environment secrets live there too, and are
+strictly better than repository secrets for deploys: a secret scoped to
+`production` cannot be read by `static` or `agent-review`.
+
+To roll back, tag the previous commit again under a new version, or point people
+at the older release. Note that code rollback is easy and **data rollback is
+not** — see the derived-store warning below.
+
+### The derived stores are the risky part
+
+Shipping the code is the easy half. `movie_vectors` and the Neo4j graph are
+*projections* of Postgres, and a release can invalidate them without failing a
+single test: change `EMBED_MODEL` and every stored vector came from a different
+model; change the ontology and the graph no longer matches the code querying it.
+
+So a real deployment here is not just the wheel:
+
+```
+1. ship the code
+2. cinegraph drift show                       is the derived state still valid?
+3. cinegraph embed --rebuild / graph rebuild  if not — must be idempotent
+4. cinegraph eval local --json                did quality survive the rebuild?
+5. smoke test
+```
+
+Step 3 has to tolerate running twice, because retries happen. And once you have
+rebuilt embeddings with a new model the old vectors are gone unless you kept
+them — which is why step 4 exists before you rebuild the second store.
+
 ## The eval baseline
 
 `evals-baseline.json` is the contract for layer 4. It does not exist yet —
