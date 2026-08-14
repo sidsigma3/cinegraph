@@ -321,9 +321,7 @@ def verify(finding: Finding, diff: str) -> tuple[Finding, bool, str]:
         f"--- DIFF ---\n{diff}"
     )
     try:
-        verdict = invoke_structured(
-            model, prompt, Verdict, f"verify {finding.file}:{finding.line}"
-        )
+        verdict = invoke_structured(model, prompt, Verdict, f"verify {finding.file}:{finding.line}")
     except CallFailure as exc:
         # Fail safe towards reporting. A verifier that cannot answer must not
         # silently delete a finding — that would turn an outage into a clean
