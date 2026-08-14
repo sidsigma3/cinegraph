@@ -37,6 +37,22 @@ on:
         description: "Report but never fail the job. Off by default on purpose."
         type: boolean
         default: false
+      allow-partial:
+        description: >-
+          Pass even when a lens died or the diff was truncated. Off by default:
+          an unreviewed diff scores 100, so coverage cannot be gated by score.
+        type: boolean
+        default: false
+      rpm:
+        description: >-
+          Cap requests per minute. Set to 5 on the Google AI free tier, whose
+          limit is below what three parallel lenses need. 0 disables the cap.
+        type: number
+        default: 0
+      concurrency:
+        description: "Parallel model calls. Lower it alongside rpm on a small quota."
+        type: number
+        default: 3
       model:
         description: "Gemini model id"
         type: string
@@ -110,7 +126,9 @@ jobs:
           REVIEW_MODEL: ${{ inputs.model }}
         run: |
           python .agent-review/scripts/agent_review.py \
-            --diff pr.diff --out review.json
+            --diff pr.diff --out review.json \
+            --rpm ${{ inputs.rpm }} \
+            --concurrency ${{ inputs.concurrency }}
 
       - name: Gate
         id: gate
@@ -118,7 +136,8 @@ jobs:
           python .agent-review/scripts/gate.py review.json \
             --min-score ${{ inputs.min-score }} \
             --review-score ${{ inputs.review-score }} \
-            ${{ inputs.advisory && '--advisory' || '' }}
+            ${{ inputs.advisory && '--advisory' || '' }} \
+            ${{ inputs.allow-partial && '--allow-partial' || '' }}
 
       - uses: actions/upload-artifact@v4
         if: always()
