@@ -1,0 +1,11 @@
+# Dependencies for the agent reviewer alone, kept separate from pyproject.toml.
+#
+# A repo calling .github/workflows/agent-review.yml gets its own code checked
+# out, not CineGraph's — so there is no pyproject.toml and no uv environment to
+# borrow. The reviewer has to carry its own dependencies.
+#
+# Upper bounds are deliberate: a major version of either of these can change
+# how structured output is parsed, and a review job that breaks on somebody
+# else's release is a review job people delete.
+langchain-google-genai>=2.0,<3
+pydantic>=2.0,<3

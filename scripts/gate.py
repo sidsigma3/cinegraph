@@ -50,6 +50,20 @@ def write_summary(body: str) -> None:
         fh.write(body)
 
 
+def write_outputs(**values: object) -> None:
+    """Expose results as step outputs so a caller can branch on them.
+
+    Without this the score is only ever a log line, and a workflow that calls
+    this one has no way to read it back.
+    """
+    path = os.getenv("GITHUB_OUTPUT")
+    if not path:
+        return
+    with open(path, "a", encoding="utf-8") as fh:
+        for name, value in values.items():
+            fh.write(f"{name}={value}\n")
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("review", help="path to review.json from agent_review.py")
@@ -90,6 +104,7 @@ def main() -> int:
         print(body)
         print("::notice::no reviewable change in this PR - the agent did not run")
         write_summary(body)
+        write_outputs(score="", findings=0, verdict="not-reviewed")
         return 0
 
     lines = [
@@ -128,6 +143,11 @@ def main() -> int:
 
     lines.append(f"\n**Verdict: {'FAIL' if failed else 'PASS'}**\n")
     write_summary("".join(lines))
+    write_outputs(
+        score=f"{score:.1f}",
+        findings=len(findings),
+        verdict="fail" if failed else "pass",
+    )
 
     if failed and args.advisory:
         print("::notice::advisory mode - not blocking the merge")

@@ -89,6 +89,51 @@ and add `agent-review` to the required checks.
 Turning an untuned LLM gate on as a hard blocker on day one is the most reliable
 way to get it deleted by day three.
 
+## Using the reviewer in another repository
+
+`agent-review.yml` is a reusable workflow, so any repo can call it as a job:
+
+```yaml
+jobs:
+  review:
+    uses: sidsigma3/cinegraph/.github/workflows/agent-review.yml@main
+    with:
+      paths: "*.js *.ts *.tsx"     # space separated, no quotes
+      min-score: 80
+    secrets:
+      GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
+```
+
+| Input | Default | Notes |
+|---|---|---|
+| `paths` | `*.py *.yml *.yaml *.toml` | **change this.** The default reviews nothing in a JS repo |
+| `min-score` | `80` | fail below. Higher is better — 100 is clean |
+| `review-score` | `90` | between the two, warn that a human should look |
+| `advisory` | `false` | report but never fail. Opt in while tuning |
+| `model` | `gemini-3.6-flash` | Gemini only today |
+| `reviewer-ref` | `main` | which version of the scripts to run |
+
+Outputs `score` and `verdict` (`pass` / `fail` / `not-reviewed`), so a caller can
+branch on the result.
+
+Things a caller needs to know:
+
+- **Bring your own key.** Nothing is shared but the code. Fork pull requests get
+  no secrets, so guard the job with
+  `github.event.pull_request.head.repo.fork == false`.
+- **Pull requests only.** The job diffs against the base branch, which a push to
+  main does not have.
+- **Put it after lint and tests**, gated with `needs:`. Reviewing code whose
+  tests already fail spends tokens to tell you something you know.
+- **Budget 20–60 s**, network-bound on three lens calls plus one per finding.
+- It reviews *changed source code*. It is not a dependency scanner — for CVEs in
+  packages use `npm audit` or Dependabot, which are free and deterministic.
+
+The mechanic worth understanding: when another repo calls this, `actions/checkout`
+checks out *their* code, not CineGraph's. The workflow file travels but the
+scripts beside it do not, so the workflow does a second, sparse checkout of
+`sidsigma3/cinegraph` into `.agent-review/` to fetch them.
+
 ## Releasing
 
 `deploy.yml` fires on a `v*` tag, never on a merge. Two jobs: `verify` re-runs
