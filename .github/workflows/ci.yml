@@ -72,7 +72,7 @@ jobs:
       min-score: 80
       # TODO: drop advisory once the weights in scripts/gate.py have been
       # tuned against real findings (give it ~2 weeks of PRs).
-      advisory: true
+      # advisory: true
       # Review with the scripts from THIS pull request, not from main — so a
       # change to the reviewer is tested by the PR that makes it. Consumers
       # leave this at its default and track main.
